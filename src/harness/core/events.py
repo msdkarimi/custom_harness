@@ -1,0 +1,98 @@
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import Field, TypeAdapter
+
+from harness.core.limits import LimitViolation
+from harness.core.messages import Message, ToolCall
+from harness.core.model import HarnessModel
+from harness.core.tools import ToolResult
+
+
+class StopReason(StrEnum):
+    """Reason for stopping given event."""
+    CANCELLED = "cancelled"
+    ERROR = "error"
+    MAX_STEPS = "max_steps"
+    END_TURN = "end_turn"
+    LIMIT = "limit"
+    MAX_TOKENS = "max_tokens"
+    REFUSAL = "refusal"
+
+class Event(HarnessModel):
+    """Base class for events. properties will be stamped by engine, because it has right knowledge about the context under execution."""
+    session_id: str = ""
+    turn_id: str = ""
+    seq: int = -1
+    time_stamp: datetime =  Field(default_factory=lambda: datetime.now(UTC))
+
+class TurnStarted(Event):
+    """Turn started event."""
+    kind: Literal["turn_started"] = "turn_started"
+
+class TurnEnded(Event):
+    """Turn ended event."""
+    kind: Literal["turn_ended"] = "turn_ended"
+    stop_reason: StopReason = StopReason.END_TURN
+
+class EngineFailed(Event):
+    """Engine failed event."""
+    kind: Literal["engine_failed"] = "engine_failed"
+    error: str
+
+class ToolCallStarted(Event):
+    """Tool call started event."""
+    kind: Literal["tool_call_started"] = "tool_call_started"
+    call: ToolCall
+
+class ToolCallEnded(Event):
+    """Tool call ended event."""
+    kind: Literal["tool_call_ended"] = "tool_call_ended"
+    call: ToolCall
+    result: ToolResult
+
+class AssistantMessageCompleted(Event):
+    """Assistant message completed event."""
+    kind: Literal["assistant_message_completed"] = "assistant_message_completed"
+    message: Message
+
+
+class TextDelta(Event):
+    """Text delta event."""
+    kind: Literal["text_delta"] = "text_delta"
+    text: str
+
+class LimitExceeded(Event):
+    """Limit exceeded event."""
+    kind: Literal["limit_exceeded"] = "limit_exceeded"
+    violation: LimitViolation
+
+class UsageReported(Event):
+    """Usage reported event."""
+    kind: Literal["usage_reported"] = "usage_reported"
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    cache_read_tokens: int = Field(default=0, ge=0)
+    cache_write_tokens: int = Field(default=0, ge=0)
+    model: str | None = None # for meter to control the $.
+
+
+AnyEvent = Annotated[
+    TurnStarted
+    | TextDelta
+    | AssistantMessageCompleted
+    | ToolCallStarted
+    | ToolCallEnded
+    | EngineFailed
+    | TurnEnded
+    | LimitExceeded
+    | UsageReported,
+    Field(discriminator="kind")
+]
+
+EventAdapter: TypeAdapter[AnyEvent] = TypeAdapter(AnyEvent)
+
+
+
+

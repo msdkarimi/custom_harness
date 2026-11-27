@@ -1,0 +1,51 @@
+from enum import StrEnum
+from typing import Self
+
+from pydantic import Field, JsonValue, model_validator
+
+from harness.core.model import HarnessModel
+
+
+class Role(StrEnum):
+    """Message Roles."""
+    SYSTEM = "system"
+    USER = "user"
+    TOOL = "tool"
+    ASSISTANT = "assistant"
+
+
+class ToolCall(HarnessModel):
+    """ToolCall message."""
+    id: str
+    name: str
+    arguments: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class MessageOrigin(StrEnum):
+    HUMAN = "human"
+    SYSTEM_REMINDER = "system_reminder"
+    INTERJECTION = "interjection"
+    AGENT_MESSAGE = "agent_message"   # a sub-agent's task from its parent
+    AUTO_CONTINUE = "auto_continue"
+
+
+class Message(HarnessModel):
+    """Message message."""
+    role: Role
+    content: str = ""
+    tool_calls: tuple[ToolCall, ...] = ()
+    tool_call_id: str | None = None
+    is_error: bool = False  # only for TOOL messages: the tool call failed
+    origin: MessageOrigin = MessageOrigin.HUMAN
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> Self:
+        if self.role is Role.ASSISTANT and not self.content and not self.tool_calls:
+            raise ValueError("assistant message needs content or tool_calls")
+        if self.role is Role.TOOL and self.tool_call_id is None:
+            raise ValueError("tool message needs tool_call_id")
+        if self.role is not Role.ASSISTANT and self.tool_calls:
+            raise ValueError("only assistant messages can have tool_calls")
+        if self.is_error and self.role is not Role.TOOL:
+            raise ValueError("only tool messages can have is_error")
+        return self

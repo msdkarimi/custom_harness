@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Protocol
 
 from pydantic import ConfigDict, Field
@@ -27,11 +27,11 @@ class TurnContext(HarnessModel):
     cancel: asyncio.Event = Field(default_factory=asyncio.Event, exclude=True)
 
 
-class BaseEngine(Protocol):
+class Engine(Protocol):
     """Port: run one turn and stream events."""
 
     @property
     def name(self) -> str:...
 
-    def run_turn(self, ctx: TurnContext) -> AsyncIterator[Event]:...
+    def run_turn(self, ctx: TurnContext) -> AsyncGenerator[Event]:...
 

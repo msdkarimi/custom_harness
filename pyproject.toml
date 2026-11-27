@@ -1,6 +1,84 @@
+[build-system]
+requires=["uv_build>=0.9, <0.10"]
+build-backend="uv_build"
+
+
 [project]
-name = "myharness"
+name = "harness"
 version = "0.1.0"
-description = "Add your description here"
+description = "This project is meant to be a general purpose harness for different kind of agentic tasks."
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+]
+
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.17",
+    "mypy>=2.4.1",
+    "poethepoet>=0.49.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.importlinter]
+root_package = "harness"
+include_external_packages = true
+
+# create cli command
+[project.scripts]
+harness = "harness.main:main"
+
+# Checking given model's constructor
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+
+# ------------------Contracts--------------------
+
+# 1. Contract for layering
+[[tool.importlinter.contracts]]
+name = "Layered architecture"
+type = "layers"
+layers = [
+    "harness.clients",
+    "harness.runtime",
+    "harness.tools | harness.sessions | harness.engines",
+    "harness.core"
+]
+# 2. Contract for allowed imports
+#[[tool.importlinter.contracts]]
+#name = "Only engines may import LangX."
+#type = "protected"
+#protected_modules = ["langgraph", "langchain_core"]
+#allowed_importers = ["harness.engines"]
+#broken_contract_guidance = """
+#LangGraph must stay inside harness.engines.
+#Depend on the Protocols in harness.core instead, and let bootstrap wire in the engine.
+#"""
+
+# 3. One place for env. varibale loading.
+[[tool.importlinter.contracts]]
+name = "Only bootstrap reads configuration"
+type = "protected"
+protected_modules = ["harness.settings", "pydantic_settings"]
+allowed_importers = ["harness.bootstrap", "harness.settings", "harness.main"]
+
+# -------------- Pytest ------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"                        # every async test runs on an event loop, no decorator needed
+asyncio_default_fixture_loop_scope = "function"
+
+# -------------- Tasks -------------
+[tool.poe.tasks]
+lint   = "ruff check ."
+format = "ruff format ."
+types  = "mypy src tests"
+layers = "lint-imports"
+test   = "pytest -s -vv"
+check  = ["lint", "types", "layers", "test"]   # a list = run these tasks in order
