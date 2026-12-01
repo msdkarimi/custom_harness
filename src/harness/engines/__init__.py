@@ -1,4 +1,5 @@
 from harness.engines.base import BaseEngine, EngineContractViolation
+from harness.engines.loop import LoopEngine
 from harness.engines.echo import EchoEngine
 from harness.engines.fake import (
     FakeEngine,
@@ -18,5 +19,6 @@ __all__ = [
     "FakeStep",
     "FakeText",
     "FakeToolCall",
-    "FakeToolCalls"
+    "FakeToolCalls",
+    "LoopEngine",
 ]

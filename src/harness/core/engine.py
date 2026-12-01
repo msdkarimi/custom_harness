@@ -23,6 +23,7 @@ class TurnContext(HarnessModel):
 
     tools: tuple[ToolSpec, ...] = ()
     max_steps: int = Field(default=50, ge=1)
+    context_tokens: int | None = Field(default=None, ge=0)  # last known prompt size; None = unknown
     # allow runtime to tell the engin to stop!
     cancel: asyncio.Event = Field(default_factory=asyncio.Event, exclude=True)
 

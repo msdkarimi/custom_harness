@@ -1,5 +1,5 @@
 from harness.core.engine import Engine, TurnContext
-from harness.core.errors import HarnessError, MaxInputCharsError, ProviderError
+from harness.core.errors import HarnessError, MaxInputCharsError, ProviderError, EmptyResponseError, ProviderContractError
 from harness.core.events import (
     AnyEvent,
     AssistantMessageCompleted,
@@ -14,7 +14,10 @@ from harness.core.events import (
     TurnEnded,
     TurnStarted,
     UsageReported,
+    HistoryRewritten,
+    UserMessageAdded,
 )
+from harness.core.projection import PruningPolicy, project_for_request, prune_retained, NO_PRUNING
 from harness.core.limits import SessionLimit, SessionUsage, Severity
 from harness.core.messages import Message, MessageOrigin, Role, ToolCall
 from harness.core.model import HarnessModel
@@ -34,17 +37,21 @@ from harness.core.provider import (
     tool_call_ready,
     tool_schemas,
 )
-from harness.core.store import ConversationStore, EventSink
+from harness.core.store import ConversationStore, EventSink, EventLog
 from harness.core.tools import (
     ToolCallContext,
     ToolHandler,
     ToolResult,
     ToolSchema,
     ToolSpec,
+    tool_result_message,
     invoke_tool,
 )
 
 __all__ = [
+    "ProviderContractError",
+    "EmptyResponseError",
+    "tool_result_message",
     "MAX_ARGS_IN_ERROR",
     "AnyEvent",
     "AssistantMessageCompleted",
@@ -93,4 +100,11 @@ __all__ = [
     "parse_tool_arguments",
     "tool_call_ready",
     "tool_schemas",
+    "HistoryRewritten",
+    "UserMessageAdded",
+    "PruningPolicy",
+    "project_for_request",
+    "prune_retained",
+    "NO_PRUNING",
+    "EventLog",
 ]

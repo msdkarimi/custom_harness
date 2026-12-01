@@ -74,12 +74,7 @@ class InvalidArguments(HarnessModel):
     error: str
 
 class ToolCallReady(HarnessModel):
-    """One complete tool call; the provider/adaptor has already assembled its arguments.
-
-    If the arguments were not a valid JSON object, ``call.arguments`` is empty and
-    ``invalid_arguments`` holds the raw text. The loop must not run the tool then;
-    it answers with ``invalid_arguments_result`` so the model can fix the call.
-    """
+    """One complete tool call; the provider/adaptor has already assembled its arguments."""
 
     call: ToolCall
     invalid_arguments: InvalidArguments | None = None

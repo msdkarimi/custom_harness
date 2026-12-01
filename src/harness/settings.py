@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     #--- echo engine ---
     echo_eng_delay: float = 0.05
     echo_eng_chunk_size: int = Field(default=2, ge=1)
+    #--- loop engine ---
+    max_tokens:int = Field(default=4096, ge=1)
 
     #--- session ---
     max_steps: int = Field(default=50, ge=1)
@@ -39,5 +41,18 @@ class Settings(BaseSettings):
     store_durable: bool = False
     store_max_bytes:int = Field(default=128 * 1024 * 1024, ge=1)
     store_max_items: int | None = None
+
+    #--- prun policy ---
+    prune_enabled: bool = False
+    prune_ctx_win_tokens:int = Field(default=200_000, ge=1)
+    prune_trigger_ratio: float  = Field(default=0.5, gt=0, le=1)
+    prune_chars_per_token: int  = Field(default=4, ge=1)
+    prune_keep_last_turns: int = Field(default=3, ge=0)
+    prune_hard_clear_after_turns: int = Field(default=10, ge=1)
+    prune_soft_trim_threshold: int = Field(default=4_000, ge=1)
+    prune_soft_trim_head: int = Field(default=1_500, ge=0)
+    prune_soft_trim_tail: int = Field(default=1_500, ge=0)
+
+
 
 

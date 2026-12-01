@@ -78,6 +78,21 @@ class UsageReported(Event):
     model: str | None = None # for meter to control the $.
 
 
+
+class UserMessageAdded(Event):
+    """Session saved the user's message. Session-level event: seq stays -1."""
+    kind: Literal["user_message_added"] = "user_message_added"
+    message: Message
+
+class HistoryRewritten(Event):
+    """Session rewrote the stored model history (counts only, no content)."""
+    kind: Literal["history_rewritten"] = "history_rewritten"
+    repaired_inserted: int = Field(default=0, ge=0)
+    duplicates_removed: int = Field(default=0, ge=0)
+    orphans_stripped: int = Field(default=0, ge=0)
+    tool_results_cleared: int = Field(default=0, ge=0)
+
+
 AnyEvent = Annotated[
     TurnStarted
     | TextDelta
@@ -87,7 +102,9 @@ AnyEvent = Annotated[
     | EngineFailed
     | TurnEnded
     | LimitExceeded
-    | UsageReported,
+    | UsageReported
+    | UserMessageAdded
+    | HistoryRewritten,
     Field(discriminator="kind")
 ]
 

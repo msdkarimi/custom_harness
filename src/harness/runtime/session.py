@@ -16,8 +16,17 @@ from harness.core import (
     ToolCallEnded,
     ToolSpec,
     TurnContext,
+    tool_result_message,
+    NO_PRUNING,
+    PruningPolicy,
+    UserMessageAdded,
+    prune_retained,
+    HistoryRewritten,
+    UsageReported,
+    EventLog,
 )
 from harness.runtime.repair import repair_tool_history
+
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +46,15 @@ class Session:
         max_steps: int = 50,
         new_turn_id: Callable[[], str] = _default_turn_id,   # default: a uuid-based id
         max_input_chars:int|None = None,
+        pruning: PruningPolicy = NO_PRUNING,
+        event_log: EventLog | None = None,
     ) -> None:
+
+        if pruning.enabled and event_log is None:
+            raise ValueError(
+                "retained pruning needs an event log. event log keeps the tool results that pruning clears"
+            )
+
         self._session_id = session_id
         self._engine = engine
         self._store = store
@@ -54,16 +71,26 @@ class Session:
             raise ValueError("max_input_chars must be >= 1 or None")
         self._max_input_chars = max_input_chars
 
+        self._pruning = pruning
+        self._event_log = event_log
+        self._context_tokens: int | None = None
 
-    async def _record(self, event: Event) -> None:
+
+    async def _append_store(self, event: Event) -> None:
         match event:
             case AssistantMessageCompleted(message=m):
                 await self._store.append(self._session_id, m)
             case ToolCallEnded(call=c, result=r):
-                m = Message(role=Role.TOOL, content=r.content, tool_call_id=c.id, is_error=r.is_error)
-                await self._store.append(self._session_id, m)
+                tool_msg = tool_result_message(call=c, result=r)
+                await self._store.append(self._session_id, tool_msg)
             case _:
                 pass
+
+
+    async def _log(self, event: Event) -> None:
+        """Records all events(most important thing in life!), a failure here must stop the turn."""
+        if self._event_log is not None:
+            await self._event_log.append(event)
 
 
     async def _emit(self, event:Event)-> None:
@@ -101,41 +128,71 @@ class Session:
             cancel = asyncio.Event()
             self._cancel = cancel
             try:
+                turn_id = self._new_turn_id()
+                user_message = Message(role=Role.USER, content=text)
+                user_msg_added = UserMessageAdded(
+                    session_id=self._session_id,
+                    turn_id=turn_id,
+                    message=user_message)
 
-                # preserve user message
-                await self._store.append(self._session_id, Message(role=Role.USER, content=text))
+                await self._log(user_msg_added) # record
+                await self._store.append(self._session_id, user_message) # store
+                await self._emit(user_msg_added) # notify
+
                 # load history
                 messages = await self._store.load(self._session_id)
                 # handle missing results for given tool call(s)
                 repair = repair_tool_history(messages)
-                if repair.changed:
-                    await self._store.replace(self._session_id, repair.messages)
+                # here prune the
+                pruned, cleared = prune_retained(repair.messages, self._pruning)
+                # if any message has got cleared/changed we need to
+                if repair.changed or cleared:
                     # Counts only: never log history content.
                     logger.warning(
-                        "Repaired session %s history: inserted=%d duplicates_removed=%d stripped=%d",
+                        "Repaired session %s history: inserted=%d duplicates_removed=%d stripped=%d, cleared=%d",
                         self._session_id,
                         repair.inserted,
                         repair.duplicates_removed,
                         len(repair.stripped_ids),
+                        cleared,
                     )
-                    messages = repair.messages
 
+                    rewritten = HistoryRewritten(
+                        session_id=self._session_id, turn_id=turn_id,
+                        repaired_inserted=repair.inserted,
+                        duplicates_removed=repair.duplicates_removed,
+                        orphans_stripped=len(repair.stripped_ids),
+                        tool_results_cleared=cleared,
+                    )
+
+                    await self._log(rewritten) # record
+                    await self._store.replace(self._session_id, pruned) # store
+                    await self._emit(rewritten) # notify
+
+                messages = pruned
 
                 ctx = TurnContext(
                     session_id=self._session_id,
-                    turn_id=self._new_turn_id(),
+                    turn_id=turn_id,
                     system_prompt=self._system_prompt,
                     messages=messages,
                     tools=self._tools,
                     max_steps=self._max_steps,
+                    context_tokens=self._context_tokens,
                     cancel=cancel,
                 )
                 # since the yield suspends the lock in submit aclose of caller can free the lock.
                 async with aclosing(self._engine.run_turn(ctx)) as events:
                     async for event in events:
-                        await self._record(event) # this is for model, what model sees next time
-                        await self._emit(event) # this is for monitoring/telemetry
+
+                        if isinstance(event, UsageReported) and event.input_tokens:
+                            self._context_tokens = event.input_tokens + event.output_tokens
+
+                        await self._log(event) # record. this is super set of store
+                        await self._append_store(event) # store. this is for model, what model sees next time
+                        await self._emit(event) # notify. this is for monitoring/telemetry
                         yield event # this is for caller
+
             finally:
                 self._cancel = None # clean up stale event for ended turn.
 

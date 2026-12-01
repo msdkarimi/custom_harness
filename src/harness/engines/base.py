@@ -23,7 +23,7 @@ class BaseEngine(ABC):
     """Optional base for engines. Guarantees the event envelope; subclasses implement `_run`.
 
         Guarantees for every turn:
-          - exactly one TurnStarted first and one TurnFinished last
+          - exactly one TurnStarted first and one TurnEnded last
           - every event stamped with ctx.turn_id and a seq of 0, 1, 2, ...
           - exceptions become EngineFailed + TurnEnded(ERROR), never escape
           - ctx.cancel is honored after every event

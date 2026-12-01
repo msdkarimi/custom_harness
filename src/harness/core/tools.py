@@ -2,8 +2,8 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from pydantic import Field, JsonValue
 
-from harness.core.messages import ToolCall
 from harness.core.model import HarnessModel
+from harness.core.messages import Message, Role, ToolCall
 
 
 class ToolResult(HarnessModel):
@@ -60,3 +60,15 @@ async  def invoke_tool(
         return await tool.handler(call.arguments, ctx)
     except Exception as exc: # noqa: BLE001
         return ToolResult(content=f"{type(exc).__name__}, {exc}", is_error=True)
+
+
+def tool_result_message(call: ToolCall, result: ToolResult) -> Message:
+    """The TOOL message that answers ``call``.
+    For alignments session and engines must both use this.
+    """
+    return Message(
+        role=Role.TOOL,
+        content=result.content,
+        tool_call_id=call.id,
+        is_error=result.is_error,
+    )

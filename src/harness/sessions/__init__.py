@@ -1,10 +1,9 @@
-from harness.sessions.jsonl import (
-    ChatHistoryReadError,
-    InvalidSessionIdError,
-    JsonlConversationStore,
-)
+from harness.sessions.jsonl import ChatHistoryReadError, JsonlConversationStore
+
 from harness.sessions.memory import InMemoryConversationStore
-from harness.sessions.sinks import NullEventSink
+from harness.sessions.sinks import NullEventSink, FanOutSink
+from harness.sessions.event_log import JsonlEventLog
+from harness.sessions.files import InvalidSessionIdError
 
 __all__ = [
     "ChatHistoryReadError",
@@ -12,4 +11,6 @@ __all__ = [
     "InvalidSessionIdError",
     "JsonlConversationStore",
     "NullEventSink",
+    "JsonlEventLog",
+    "FanOutSink",
 ]

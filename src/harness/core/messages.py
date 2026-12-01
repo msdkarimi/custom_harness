@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -36,7 +36,21 @@ class Message(HarnessModel):
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
     is_error: bool = False  # only for TOOL messages: the tool call failed
-    origin: MessageOrigin = MessageOrigin.HUMAN
+    origin: MessageOrigin | None = None
+
+
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_origin(cls, data: Any) -> Any:
+        """USER messages default to HUMAN; other roles never carry an origin."""
+        if not isinstance(data, dict):
+            return data
+        role = data.get("role")
+        if role in (Role.USER, Role.USER.value):
+            return {**data, "origin": data.get("origin") or MessageOrigin.HUMAN}
+        return {**data, "origin": None}
+
 
     @model_validator(mode="after")
     def _check_shape(self) -> Self:

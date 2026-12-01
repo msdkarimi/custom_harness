@@ -8,6 +8,13 @@ class HarnessError(Exception):
 class MaxInputCharsError(HarnessError):
     """Raised when the maximum number of input characters is exceeded."""
 
+
+class ProviderContractError(HarnessError):
+    """A provider broke the stream contract (e.g. no ProviderFinished at the end)."""
+
+class EmptyResponseError(HarnessError):
+    """The model returned no text and no tool calls."""
+
 class ProviderError(HarnessError):
     """A model provider call failed.
 
@@ -31,3 +38,5 @@ class ProviderError(HarnessError):
         self.retryable = retryable
         self.status_code = status_code
         self.retry_after = retry_after
+
+

@@ -13,3 +13,6 @@ class ConversationStore(Protocol):
 
 class EventSink(Protocol):
     async def emit(self, event:Event)->None:...
+
+class EventLog(Protocol):
+    async def append(self, event: Event) -> None: ...
