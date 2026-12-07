@@ -9,24 +9,25 @@ from harness.core import (
     ConversationStore,
     Engine,
     Event,
+    EventLog,
     EventSink,
+    HistoryPruner,
+    HistoryRewritten,
     MaxInputCharsError,
     Message,
+    NoPruner,
     Role,
+    SessionMeta,
+    SessionMetaStore,
     ToolCallEnded,
     ToolSpec,
     TurnContext,
-    tool_result_message,
-    NO_PRUNING,
-    PruningPolicy,
-    UserMessageAdded,
-    prune_retained,
-    HistoryRewritten,
     UsageReported,
-    EventLog,
+    UserMessageAdded,
+    estimate_context_tokens,
+    tool_result_message,
 )
 from harness.runtime.repair import repair_tool_history
-
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +47,16 @@ class Session:
         max_steps: int = 50,
         new_turn_id: Callable[[], str] = _default_turn_id,   # default: a uuid-based id
         max_input_chars:int|None = None,
-        pruning: PruningPolicy = NO_PRUNING,
+        pruner: HistoryPruner | None = None,
+        chars_per_token: int = 4,
         event_log: EventLog | None = None,
+        meta_store: SessionMetaStore | None = None,
     ) -> None:
 
-        if pruning.enabled and event_log is None:
-            raise ValueError(
-                "retained pruning needs an event log. event log keeps the tool results that pruning clears"
-            )
+        self._pruner = pruner or NoPruner()
+
+        if self._pruner.rewrites_history and event_log is None:
+            raise ValueError("a history pruner needs an event log: it keeps the tool results the pruner clears")
 
         self._session_id = session_id
         self._engine = engine
@@ -70,13 +73,25 @@ class Session:
         if max_input_chars is not None and max_input_chars < 1:
             raise ValueError("max_input_chars must be >= 1 or None")
         self._max_input_chars = max_input_chars
-
-        self._pruning = pruning
+        self._cpt = chars_per_token
         self._event_log = event_log
-        self._context_tokens: int | None = None
+        self._meta_store = meta_store
+        self._meta = SessionMeta()
 
 
-    async def _append_store(self, event: Event) -> None:
+    async def _load_meta(self) -> SessionMeta:
+        if self._meta_store is not None:
+            self._meta =  await self._meta_store.load(self._session_id)
+        return self._meta
+
+    async def _save_meta(self, meta: SessionMeta) -> None:
+        self._meta = meta
+        if self._meta_store is not None:
+            await self._meta_store.save(self._session_id, meta)
+
+
+    async def _append_store(self, event: Event) -> bool:
+        """if event type is relevant to context it should return True."""
         match event:
             case AssistantMessageCompleted(message=m):
                 await self._store.append(self._session_id, m)
@@ -84,7 +99,10 @@ class Session:
                 tool_msg = tool_result_message(call=c, result=r)
                 await self._store.append(self._session_id, tool_msg)
             case _:
-                pass
+                return False
+
+        return True
+
 
 
     async def _log(self, event: Event) -> None:
@@ -127,6 +145,10 @@ class Session:
             # cancelable from the beginning
             cancel = asyncio.Event()
             self._cancel = cancel
+            # handling unbounded error in finally block if something breaks before/during reading the session meta
+            meta:SessionMeta | None = None
+            completed = False
+
             try:
                 turn_id = self._new_turn_id()
                 user_message = Message(role=Role.USER, content=text)
@@ -139,17 +161,41 @@ class Session:
                 await self._store.append(self._session_id, user_message) # store
                 await self._emit(user_msg_added) # notify
 
+                # handling session metadata
+                meta = await self._load_meta()
+                frozen = meta.system_prompt if meta.system_prompt is not None else self._system_prompt
+
+                if frozen != self._system_prompt:
+                    logger.info("Session %s keeps its saved system prompt", self._session_id)
+
+                meta = meta.model_copy(update={
+                    "prompt_index": meta.prompt_index + 1,
+                    "system_prompt": frozen,})
+                await self._save_meta(meta)
+
                 # load history
                 messages = await self._store.load(self._session_id)
                 # handle missing results for given tool call(s)
                 repair = repair_tool_history(messages)
-                # here prune the
-                pruned, cleared = prune_retained(repair.messages, self._pruning)
+
+                # a repair shifts indexes, so the saved estimate no longer applies
+                estimate = None if repair.changed else estimate_context_tokens(
+                    repair.messages, reported=meta.context_tokens, mark=meta.context_mark, chars_per_token=self._cpt,
+                )
+
+                # here prune the history of messages if prune policy is met.
+                pruned, cleared = self._pruner.retain(
+                    repair.messages, human_prompts=meta.prompt_index, context_tokens=estimate,
+                )
                 # if any message has got cleared/changed we need to
                 if repair.changed or cleared:
+                    # after a rewrite, the old token count and index describe a different history.
+                    meta = meta.model_copy(update={"context_tokens": None, "context_mark": 0})
                     # Counts only: never log history content.
-                    logger.warning(
-                        "Repaired session %s history: inserted=%d duplicates_removed=%d stripped=%d, cleared=%d",
+                    level = logging.WARNING if repair.changed else logging.INFO
+
+                    logger.log(level,
+                        "Rewrote session %s history: inserted=%d duplicates_removed=%d stripped=%d cleared=%d",
                         self._session_id,
                         repair.inserted,
                         repair.duplicates_removed,
@@ -174,27 +220,50 @@ class Session:
                 ctx = TurnContext(
                     session_id=self._session_id,
                     turn_id=turn_id,
-                    system_prompt=self._system_prompt,
+                    system_prompt=frozen,
                     messages=messages,
                     tools=self._tools,
                     max_steps=self._max_steps,
-                    context_tokens=self._context_tokens,
+                    context_tokens= estimate_context_tokens(
+                        messages,reported=meta.context_tokens,
+                        mark=meta.context_mark, chars_per_token=self._cpt),
                     cancel=cancel,
                 )
+
+                history_len = len(messages)
+                pending: int | None = None
+
                 # since the yield suspends the lock in submit aclose of caller can free the lock.
                 async with aclosing(self._engine.run_turn(ctx)) as events:
                     async for event in events:
-
                         if isinstance(event, UsageReported) and event.input_tokens:
-                            self._context_tokens = event.input_tokens + event.output_tokens
+                            pending = event.input_tokens + event.output_tokens
 
                         await self._log(event) # record. this is super set of store
-                        await self._append_store(event) # store. this is for model, what model sees next time
+                        # if event is relevant, and message is stored correctly then we need to increment the mark, and update the session's meta
+                        if await self._append_store(event): # store. this is for model, what model sees next time
+                            history_len += 1
+                            if isinstance(event, AssistantMessageCompleted) and pending is not None:
+                                meta = meta.model_copy(update={
+                                    "context_mark": history_len,
+                                    "context_tokens": pending,
+                                })
+                                pending = None
                         await self._emit(event) # notify. this is for monitoring/telemetry
                         yield event # this is for caller
+                completed = True
 
             finally:
                 self._cancel = None # clean up stale event for ended turn.
+                if meta is not None:
+                    if completed:
+                        await self._save_meta(meta) # outload error propagation
+                    else:
+                        try:
+                            await self._save_meta(meta) # preserve even if engine crashes or cancel is requested.
+                        except Exception:
+                            logger.warning("Could not save meta for session %s", self._session_id, exc_info=True)
+
 
     def cancel(self) -> None:
         """Ask the running turn to stop; it ends with CANCELLED. No-op when idle."""

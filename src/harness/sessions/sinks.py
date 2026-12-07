@@ -1,4 +1,5 @@
 import logging
+
 from harness.core import Event, EventSink
 
 logger = logging.getLogger(__name__)

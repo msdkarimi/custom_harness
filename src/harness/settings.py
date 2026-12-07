@@ -15,7 +15,7 @@ class Settings(BaseSettings):
         extra="ignore",             # other variables in .env are not our concern
     )
 
-    engine: Literal["fake", "loop", "langgraph", "echo"] = "echo"
+    engine: Literal["fake", "loop", "langgraph", "echo"] = "loop"
     model: str | None = None
     api_key: SecretStr | None = None
 
@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     echo_eng_delay: float = 0.05
     echo_eng_chunk_size: int = Field(default=2, ge=1)
     #--- loop engine ---
-    max_tokens:int = Field(default=4096, ge=1)
+    max_tokens:int = Field(default=16_000, ge=1)
 
     #--- session ---
     max_steps: int = Field(default=50, ge=1)
@@ -43,16 +43,44 @@ class Settings(BaseSettings):
     store_max_items: int | None = None
 
     #--- prun policy ---
-    prune_enabled: bool = False
     prune_ctx_win_tokens:int = Field(default=200_000, ge=1)
     prune_trigger_ratio: float  = Field(default=0.5, gt=0, le=1)
-    prune_chars_per_token: int  = Field(default=4, ge=1)
     prune_keep_last_turns: int = Field(default=3, ge=0)
     prune_hard_clear_after_turns: int = Field(default=10, ge=1)
     prune_soft_trim_threshold: int = Field(default=4_000, ge=1)
     prune_soft_trim_head: int = Field(default=1_500, ge=0)
     prune_soft_trim_tail: int = Field(default=1_500, ge=0)
 
+    # --- context reduction ---
+    prune_projector: Literal["none", "age", "tool_uses", "server_tool_uses"] = "none"
+    prune_retainer: Literal["none", "age", "hysteresis"] = "none"
+    chars_per_token: int = Field(default=4, ge=1)
+
+    # tool-use clearing (client-side "tool_uses" or Anthropic "server_tool_uses")
+    clear_trigger_type: Literal["input_tokens", "tool_uses"] = "input_tokens"
+    clear_trigger_value: int = Field(default=100_000, ge=1)
+    clear_keep_tool_uses: int = Field(default=3, ge=0)
+    clear_at_least_tokens: int | None = Field(default=None, ge=1)
+    #It's the list of tool names whose results are never cleared, by any of the clearing strategies.
+    # Use it for tools whose output stays relevant for the whole session, e.g. a to do / plan tool or a project-memory tool
+    clear_exclude_tools: tuple[str, ...] = ()
+    clear_tool_inputs: bool = False
+
+    # hysteresis
+    hysteresis_high: float = Field(default=0.5, gt=0, le=1)
+    hysteresis_low: float = Field(default=0.3, gt=0, lt=1)
 
 
+    #--- llm provider ---
+    provider: Literal["openai", "anthropic", "custom", "qwen", "llama"] = "openai"
+    base_url: str | None = None
+    request_timeout_secs: float = Field(default=600.0, gt=0)
+    idle_secs: float = Field(default=160.0, gt=0)  # replaces the current line
+    retry_max_attempts: int = Field(default=4, ge=1)
+    retry_base_delay: float = Field(default=1.0, gt=0)
+    retry_max_delay: float = Field(default=30.0, gt=0)
 
+    #--- for openai ---
+    openai_include_usage: bool = True
+    openai_max_tokens_param: Literal["max_completion_tokens", "max_tokens"] = "max_completion_tokens"
+    openai_send_cache_key: bool = True

@@ -6,6 +6,7 @@ from harness.core import (
     EngineFailed,
     Event,
     HarnessError,
+    NoticeEmitted,
     StopReason,
     TextDelta,
     TurnEnded,
@@ -80,6 +81,9 @@ class Repl:
             case TurnEnded(stop_reason=reason):
                 self._end_line()
                 self._write(f"[{reason}]\n")  # cancelled, max_steps, limit
+            case NoticeEmitted(text=text):
+                self._end_line()
+                self._write(f"[{text}]\n")
             case _:
                 pass  # TurnStarted, tool events, usage: not shown in this simple client
 

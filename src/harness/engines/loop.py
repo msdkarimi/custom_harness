@@ -4,14 +4,20 @@ from typing import Final
 
 from harness.core import (
     AssistantMessageCompleted,
+    ContextEdited,
     EmptyResponseError,
     Event,
+    Heartbeat,
     Message,
     ModelProvider,
     ModelRequest,
+    NoProjection,
+    NoticeEmitted,
     ProviderContractError,
     ProviderFinished,
+    ProviderRetrying,
     ProviderStopReason,
+    RequestProjector,
     Role,
     StopReason,
     TextChunk,
@@ -22,14 +28,18 @@ from harness.core import (
     TurnContext,
     TurnEnded,
     UsageReported,
+    estimate_context_tokens,
     tool_result_message,
     tool_schemas,
-    PruningPolicy,
-    project_for_request,
-
 )
 from harness.engines.base import BaseEngine
-from harness.engines.steps import CANCELLED, cancellable_stream, run_tool_call, wait_or_cancel
+from harness.engines.steps import (
+    CANCELLED,
+    cancellable_stream,
+    plan_batches,
+    run_batch,
+    wait_or_cancel,
+)
 
 # How a response WITHOUT tool calls ends the turn.
 _TURN_STOP: Final = {
@@ -43,7 +53,7 @@ class LoopEngine(BaseEngine):
     """Model → tools → model, until the model stops calling tools.
 
     - Never writes to the store: Session records AssistantMessageCompleted / ToolCallEnded.
-    - Tools run one at a time, in the order the model gave them.
+    - Tools run in batches: consecutive concurrency-safe calls together, others alone.
     - Cancel interrupts a silent stream or a running tool; dangling calls are
       repaired at the next turn start.
     - ProviderError propagates; BaseEngine turns it into EngineFailed + ERROR.
@@ -54,7 +64,8 @@ class LoopEngine(BaseEngine):
     def __init__(self, provider: ModelProvider,
                  *,
                  model: str,
-                 pruning: PruningPolicy | None = None,
+                 projector : RequestProjector | None = None ,
+                 chars_per_token: int = 4,
                  max_tokens: int = 4096) -> None:
         if not model:
             raise ValueError("model must not be empty")
@@ -62,21 +73,35 @@ class LoopEngine(BaseEngine):
             raise ValueError("max_tokens must be >= 1")
         self._provider = provider
         self._model = model
-        self._pruning = pruning or PruningPolicy()
+        self._projector = projector or NoProjection()
         self._max_tokens = max_tokens
+        self._cpt = chars_per_token
 
     async def _run(self, ctx: TurnContext) -> AsyncGenerator[Event]:
         messages = list(ctx.messages)
         schemas = tool_schemas(ctx.tools)
-        context_tokens = ctx.context_tokens
+        reported = ctx.context_tokens
+
+        mark = len(messages)
+        pending: int | None = None
 
         for _ in range(ctx.max_steps):
+
+            context_tokens = estimate_context_tokens(
+                tuple(messages), reported=reported, mark=mark,
+                chars_per_token=self._cpt,
+            )
+
+            messages = list(self._projector.project(tuple(messages), context_tokens=context_tokens))
+
             request = ModelRequest(
                 model=self._model,
                 system_prompt=ctx.system_prompt,
-                messages= project_for_request(tuple(messages), self._pruning, context_tokens=context_tokens),
+                messages= tuple(messages),
+                cache_key=ctx.session_id,
                 tools=schemas,
                 max_tokens=self._max_tokens,
+                context_edits=self._projector.server_edits,
             )
 
             # --- A. stream one response ---
@@ -87,12 +112,17 @@ class LoopEngine(BaseEngine):
             stream = cancellable_stream(self._provider.stream(request), ctx.cancel)
             async with aclosing(stream) as events:
                 async for event in events:
+
                     match event:
+                        case Heartbeat(): # only says "the connection is alive", and the loop ignores them.
+                            pass
                         case TextChunk(text=text) if text:
                             text_parts.append(text)
                             yield TextDelta(text=text) # in our system it's called TextDelta
                         case ToolCallReady():
                             calls.append(event)
+                        case ProviderRetrying(attempt=n, delay=d):
+                            yield NoticeEmitted(text=f"Model unavailable, retrying in {d:.0f}s (attempt {n})…")
                         case ProviderFinished(): # loop will be over
                             finished = event
                             break
@@ -105,23 +135,47 @@ class LoopEngine(BaseEngine):
 
             yield self._usage(finished)
 
-            if finished.usage.input_tokens:  # 0 means the llm has not run yet
-                context_tokens = finished.usage.input_tokens + finished.usage.output_tokens
+            # deliver also applied edits.
+            for edit in finished.applied_edits:
+                yield ContextEdited(
+                    edit=edit.kind,
+                    cleared_tool_uses=edit.cleared_tool_uses,
+                    cleared_input_tokens=edit.cleared_input_tokens,
+                )
+
+            if finished.usage.input_tokens:  # 0 means the provider didn't report usage
+                pending = finished.usage.input_tokens + finished.usage.output_tokens
+
 
             # --- B. what did the model say? ---
             text = "".join(text_parts) # text for user.
             tool_calls = tuple(ready.call for ready in calls) # all calls
 
+            if finished.stop_reason is ProviderStopReason.REFUSAL:
+                if text:  # partial answer before the refusal
+                    # no tool calls, because assistant has refused it, also leave out the provider block intentionally,
+                    #   because it might contain tool calls in reasoning/thinking blocks
+                    assistant = Message(role=Role.ASSISTANT, content=text)
+                    messages.append(assistant)
+                    yield AssistantMessageCompleted(message=assistant)
+                detail = f" ({finished.refusal_detail})" if finished.refusal_detail else ""
+                yield NoticeEmitted(level="warning", text=f"The model declined this request{detail}.")
+                yield TurnEnded(stop_reason=StopReason.REFUSAL)
+                return
+
             if not text and not tool_calls:
-                if finished.stop_reason is ProviderStopReason.REFUSAL:
-                    yield TurnEnded(stop_reason=StopReason.REFUSAL)
-                    return
+                # rare but just in case
                 raise EmptyResponseError(
                     f"model returned no text and no tool calls (stop: {finished.stop_reason})"
                 )
 
-            assistant = Message(role=Role.ASSISTANT, content=text, tool_calls=tool_calls)
+            assistant = Message(role=Role.ASSISTANT, content=text,
+                                tool_calls=tool_calls, provider_blocks=finished.provider_blocks)
             messages.append(assistant)
+
+            if pending is not None:  # output_tokens already covers this message
+                reported, mark, pending = pending, len(messages), None
+
             yield AssistantMessageCompleted(message=assistant)
 
             # LLM only provided us text, so we finish this turn with just delivering the assystant message.
@@ -130,21 +184,21 @@ class LoopEngine(BaseEngine):
                 return
 
             # --- C. run the tools ---
-            for ready in calls:
-                # it could be used in sinks to deliver events to the user's interface.
-                yield ToolCallStarted(call=ready.call)
-                # since user might cancel the execution will we are in the tool call, we need to handle this case.
-                result = await wait_or_cancel(
-                    run_tool_call(
-                        ctx.tools, ready, session_id=ctx.session_id, turn_id=ctx.turn_id
-                    ),
-                    ctx.cancel,
+
+            for batch in plan_batches(calls, ctx.tools):
+                for ready in batch:
+                    yield ToolCallStarted(call=ready.call)
+
+                results = await wait_or_cancel(
+                    run_batch(ctx.tools, batch, session_id=ctx.session_id, turn_id=ctx.turn_id),
+                    ctx.cancel
                 )
-                if result is CANCELLED:
+                if results is CANCELLED:
                     yield TurnEnded(stop_reason=StopReason.CANCELLED)
                     return
-                messages.append(tool_result_message(ready.call, result))
-                yield ToolCallEnded(call=ready.call, result=result)
+                for ready, result in zip(batch, results, strict=True):
+                    messages.append(tool_result_message(ready.call, result))
+                    yield ToolCallEnded(call=ready.call, result=result)
 
         yield TurnEnded(stop_reason=StopReason.MAX_STEPS)
 

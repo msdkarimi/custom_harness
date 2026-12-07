@@ -29,6 +29,17 @@ class MessageOrigin(StrEnum):
     AUTO_CONTINUE = "auto_continue"
 
 
+class ProviderBlocks(HarnessModel):
+    """An assistant turn exactly as one provider returned it.
+
+    Opaque to the harness: never edited, never pruned. Only the adapter for
+    ``provider`` reads it, to replay the turn byte-for-byte (thinking blocks,
+    signatures, block order).
+    """
+    provider: str                               # e.g. "anthropic", "openai", ...
+    blocks: tuple[dict[str, JsonValue], ...] # these blocks are related to reasoning and thinking
+
+
 class Message(HarnessModel):
     """Message message."""
     role: Role
@@ -37,6 +48,7 @@ class Message(HarnessModel):
     tool_call_id: str | None = None
     is_error: bool = False  # only for TOOL messages: the tool call failed
     origin: MessageOrigin | None = None
+    provider_blocks: ProviderBlocks | None = None  # this is only meant to be used only by ASSISTANT
 
 
 
@@ -62,4 +74,6 @@ class Message(HarnessModel):
             raise ValueError("only assistant messages can have tool_calls")
         if self.is_error and self.role is not Role.TOOL:
             raise ValueError("only tool messages can have is_error")
+        if self.provider_blocks is not None and self.role is not Role.ASSISTANT:
+            raise ValueError("only assistant messages can have provider_blocks")
         return self

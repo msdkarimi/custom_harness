@@ -92,6 +92,22 @@ class HistoryRewritten(Event):
     orphans_stripped: int = Field(default=0, ge=0)
     tool_results_cleared: int = Field(default=0, ge=0)
 
+class NoticeEmitted(Event):
+    """Something the user should see that is not part of the conversation.
+    Like refusal
+    """
+    kind: Literal["notice"] = "notice"
+    level: Literal["info", "warning"] = "info"
+    text: str
+
+class ContextEdited(Event):
+    """The provider cleared context server-side before the model saw it. Logged, not stored.
+    This is for providers like Anthropic, in which removes the old tool calls before calling the model.
+    """
+    kind: Literal["context_edited"] = "context_edited"
+    edit: str
+    cleared_tool_uses: int = Field(default=0, ge=0)
+    cleared_input_tokens: int = Field(default=0, ge=0)
 
 AnyEvent = Annotated[
     TurnStarted
@@ -104,7 +120,9 @@ AnyEvent = Annotated[
     | LimitExceeded
     | UsageReported
     | UserMessageAdded
-    | HistoryRewritten,
+    | NoticeEmitted
+    | HistoryRewritten
+    | ContextEdited,
     Field(discriminator="kind")
 ]
 

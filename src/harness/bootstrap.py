@@ -1,10 +1,38 @@
 import logging
 import sys
 
-from harness.core import Engine, HarnessError, PruningPolicy, NO_PRUNING
-from harness.engines import EchoEngine
+from harness.context import (
+    AgeProjector,
+    AgePruner,
+    HysteresisPruner,
+    ServerToolUseClearing,
+    ToolUseClearProjector,
+)
+from harness.core import (
+    Engine,
+    HarnessError,
+    HistoryPruner,
+    ModelProvider,
+    NoProjection,
+    NoPruner,
+    PruningPolicy,
+    RequestProjector,
+    ToolUseClearing,
+)
+from harness.engines import EchoEngine, LoopEngine
+from harness.providers import (
+    IdleTimeoutProvider,
+    OpenAIChatProvider,
+    RetryingProvider,
+    RetryPolicy,
+)
 from harness.runtime import Session
-from harness.sessions import JsonlConversationStore, NullEventSink, JsonlEventLog
+from harness.sessions import (
+    JsonlConversationStore,
+    JsonlEventLog,
+    JsonSessionMetaStore,
+    NullEventSink,
+)
 from harness.settings import Settings
 
 
@@ -18,21 +46,67 @@ def configure_logger(level:str)->None:
     )
     logging.getLogger("harness").setLevel(level)
 
-def build_pruning(settings: Settings) -> PruningPolicy:
-    if not settings.prune_enabled:
-        return NO_PRUNING
+def _age_policy(s: Settings) -> PruningPolicy:
     return PruningPolicy(
-        context_window_tokens=settings.prune_ctx_win_tokens,
-        trigger_ratio=settings.prune_trigger_ratio,
-        chars_per_token=settings.prune_chars_per_token,
-        keep_last_turns=settings.prune_keep_last_turns,
-        hard_clear_after_turns=settings.prune_hard_clear_after_turns,
-        soft_trim_threshold=settings.prune_soft_trim_threshold,
-        soft_trim_head=settings.prune_soft_trim_head,
-        soft_trim_tail=settings.prune_soft_trim_tail,
+        context_window_tokens=s.prune_ctx_win_tokens,
+        trigger_ratio=s.prune_trigger_ratio,
+        chars_per_token=s.chars_per_token,
+        keep_last_turns=s.prune_keep_last_turns,
+        hard_clear_after_turns=s.prune_hard_clear_after_turns,
+        soft_trim_threshold=s.prune_soft_trim_threshold,
+        soft_trim_head=s.prune_soft_trim_head,
+        soft_trim_tail=s.prune_soft_trim_tail,
     )
 
-def build_engine(settings:Settings, pruning: PruningPolicy=NO_PRUNING)->Engine:
+
+def _clearing(s: Settings) -> ToolUseClearing:
+    return ToolUseClearing(
+        trigger_type=s.clear_trigger_type,
+        trigger_value=s.clear_trigger_value,
+        keep_tool_uses=s.clear_keep_tool_uses,
+        clear_at_least_tokens=s.clear_at_least_tokens,
+        exclude_tools=s.clear_exclude_tools,
+        clear_tool_inputs=s.clear_tool_inputs,
+    )
+
+def build_context_reduction(s: Settings) -> tuple[RequestProjector, HistoryPruner]:
+    if s.provider == "anthropic":
+        if s.prune_retainer != "none" or s.prune_projector in ("age", "tool_uses"):
+            raise HarnessError(
+                "anthropic: client-side pruning edits history and breaks thinking signatures; "
+                "use prune_projector='server_tool_uses' and prune_retainer='none'"
+            )
+    elif s.prune_projector == "server_tool_uses":
+        raise HarnessError(f"server-side tool-use clearing is not supported by provider {s.provider!r}")
+
+    match s.prune_projector:
+        case "none":
+            projector: RequestProjector = NoProjection()
+        case "age":
+            projector = AgeProjector(_age_policy(s))
+        case "tool_uses":
+            projector = ToolUseClearProjector(_clearing(s), chars_per_token=s.chars_per_token)
+        case "server_tool_uses":
+            projector = ServerToolUseClearing(_clearing(s))
+
+    match s.prune_retainer:
+        case "none":
+            pruner: HistoryPruner = NoPruner()
+        case "age":
+            pruner = AgePruner(_age_policy(s))
+        case "hysteresis":
+            pruner = HysteresisPruner(
+                window_tokens=s.prune_ctx_win_tokens,
+                high=s.hysteresis_high, low=s.hysteresis_low,
+                keep_last_turns=s.prune_keep_last_turns, chars_per_token=s.chars_per_token,
+            )
+
+    if (isinstance(projector, AgeProjector) and isinstance(pruner, HysteresisPruner)
+            and projector.trigger_tokens <= pruner.high_tokens):
+        raise HarnessError("the age projector's trigger must be above the hysteresis high mark, or they fight")
+    return projector, pruner
+
+def build_engine(settings:Settings, projector: RequestProjector|None=None)->Engine:
     match settings.engine:
         case "echo":
             return EchoEngine(
@@ -41,19 +115,42 @@ def build_engine(settings:Settings, pruning: PruningPolicy=NO_PRUNING)->Engine:
             )
 
         case "loop":
-            prune_policy = pruning
-            raise HarnessError(f"engine {settings.engine!r} is not implemented yet")
-            # return LoopEngine(
-            #     ModelProvider(),
-            #     model="gpt-6.2",
-            #     pruning= prune_policy ,
-            #     max_tokens=settings.max_tokens,
-            # )
+            if not settings.model:
+                raise HarnessError("HARNESS_MODEL is required for engine 'loop'")
+            return LoopEngine(
+                build_provider(settings),
+                model=settings.model,
+                projector=projector,
+                chars_per_token=settings.chars_per_token,
+                max_tokens=settings.max_tokens,
+            )
 
         case "langgraph":
             raise HarnessError(f"engine {settings.engine!r} is not implemented yet")
         case _:
             raise HarnessError(f"engine {settings.engine!r} is not implemented")
+
+def build_provider(s:Settings)->ModelProvider:
+
+    if s.provider == "anthropic":
+        raise HarnessError("the anthropic adapter is not implemented yet")
+    if s.provider == "openai" and s.api_key is None:
+        raise HarnessError("HARNESS_API_KEY is required for provider 'openai'")
+    if s.provider != "openai" and s.base_url is None:
+        raise HarnessError(f"HARNESS_BASE_URL is required for provider {s.provider!r}")
+
+    adapter = OpenAIChatProvider(
+        api_key=s.api_key.get_secret_value() if s.api_key else "not-needed",
+        base_url=s.base_url,
+        include_usage=s.openai_include_usage,
+        max_tokens_param=s.openai_max_tokens_param,
+        send_cache_key=s.openai_send_cache_key,
+        timeout=s.request_timeout_secs,
+    )
+    policy = RetryPolicy(
+        max_attempts=s.retry_max_attempts, base_delay=s.retry_base_delay, max_delay=s.retry_max_delay,
+    )
+    return RetryingProvider(IdleTimeoutProvider(adapter, idle_seconds=s.idle_secs), policy)
 
 def build_session(session_id:str, settings:Settings)->Session:
 
@@ -68,15 +165,19 @@ def build_session(session_id:str, settings:Settings)->Session:
 
     event_log = JsonlEventLog(settings.sessions_dir, durable=settings.store_durable)
 
-    prune_policy = build_pruning(settings)
+    projector, pruner = build_context_reduction(settings)
+
+    meta_store = JsonSessionMetaStore(settings.sessions_dir)
 
     return Session(
         session_id,
-        engine=build_engine(settings, prune_policy),
+        engine=build_engine(settings, projector),
         store=store,
         sink=sink,
         max_steps=settings.max_steps,
         max_input_chars=settings.max_input_chars,
-        pruning=prune_policy,
+        pruner=pruner,
         event_log=event_log,
+        meta_store=meta_store,
+        chars_per_token=settings.chars_per_token,
     )

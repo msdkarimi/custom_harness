@@ -2,8 +2,8 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from pydantic import Field, JsonValue
 
-from harness.core.model import HarnessModel
 from harness.core.messages import Message, Role, ToolCall
+from harness.core.model import HarnessModel
 
 
 class ToolResult(HarnessModel):

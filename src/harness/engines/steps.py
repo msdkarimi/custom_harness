@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Iterable, Sequence
 from contextlib import aclosing
 from enum import Enum
 from typing import Final, Literal
@@ -102,3 +102,47 @@ async def run_tool_call(
     if ready.invalid_arguments is not None:
         return invalid_arguments_result(ready.call.name, ready.invalid_arguments)
     return await invoke_tool(tools, ready.call, session_id=session_id, turn_id=turn_id)
+
+def plan_batches(
+        calls: Sequence[ToolCallReady],
+        tools: Iterable[ToolSpec]) -> list[list[ToolCallReady]]:
+    """Group consecutive concurrency-safe calls; every other call runs alone,
+        in order aske by model.
+        for example:
+            [c1, c2, c3]   → run together
+            [c4]           → run alone
+            [c5, c6]       → run together
+        intentionally c5, c6 are not merged with c1, c2, c3; because model might want the results to be inorder.
+        So the rule is to keep the model's order and run each unsafe call alone, as a barrier.
+        """
+    by_name = {t.name: t for t in tools}
+    batches: list[list[ToolCallReady]] = []
+    current: list[ToolCallReady] = []
+    for ready in calls:
+        spec = by_name.get(ready.call.name)
+        safe = spec is not None and spec.concurrency_safe and ready.invalid_arguments is None
+        if safe:
+            current.append(ready)
+            continue
+        # if it is not safe we separate the given call
+        if current:
+            batches.append(current)
+            current = []
+        batches.append([ready])
+    if current:
+        batches.append(current)
+    return batches
+
+
+async def run_batch(
+    tools: Iterable[ToolSpec],
+    batch: Sequence[ToolCallReady],
+    *,
+    session_id: str,
+    turn_id: str,) -> list[ToolResult]:
+    """Run a batch concurrently; results come back in the batch's order."""
+    tools = tuple(tools)
+    return list(
+        await asyncio.gather(*(
+            run_tool_call(tools, ready, session_id=session_id, turn_id=turn_id) for ready in batch
+        )))

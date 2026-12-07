@@ -10,8 +10,9 @@ from typing import Protocol, Self
 
 from pydantic import Field, JsonValue, model_validator
 
-from harness.core.messages import Message, ToolCall
+from harness.core.messages import Message, ProviderBlocks, ToolCall
 from harness.core.model import HarnessModel
+from harness.core.pruning import AppliedEdit, ToolUseClearing
 from harness.core.tools import ToolResult, ToolSchema, ToolSpec
 
 MAX_ARGS_IN_ERROR = 2_000
@@ -59,6 +60,8 @@ class ModelRequest(HarnessModel):
     messages: tuple[Message, ...]
     tools: tuple[ToolSchema, ...] = ()
     max_tokens: int = Field(default=4096, ge=1)
+    cache_key: str | None = None
+    context_edits: tuple[ToolUseClearing, ...] = ()  # server-side; an adapter that can't send them must raise
 
 
 class TextChunk(HarnessModel):
@@ -85,7 +88,14 @@ class ToolCallReady(HarnessModel):
             raise ValueError("a call with invalid_arguments must have empty arguments")
         return self
 
-
+class ProviderRetrying(HarnessModel):
+    """A retry is about to happen (only ever before any output).
+    why before output: once text has streamed to the user, a retry would generate a different answer after the
+     half-shown first one. So the rule is to retry only if nothing has been yielded yet
+    """
+    attempt: int
+    delay: float
+    error: str
 
 
 class ProviderFinished(HarnessModel):
@@ -93,9 +103,17 @@ class ProviderFinished(HarnessModel):
 
     stop_reason: ProviderStopReason
     usage: Usage = Field(default_factory=Usage)
+    refusal_detail: str | None = None  # adapter: stop_details category / explanation
+    provider_blocks: ProviderBlocks | None = None  # the turn's raw blocks, for exact replay
+    applied_edits: tuple[AppliedEdit, ...] = () # for serve-side edits of context, for models like Anthropic.
 
 
-type ProviderEvent = TextChunk | ToolCallReady | ProviderFinished
+class Heartbeat(HarnessModel):
+    """The stream is alive but produced nothing for the harness yet, because of long ongoing task,
+        like thinking or writing into a file."""
+
+
+type ProviderEvent = TextChunk | ToolCallReady | ProviderFinished | ProviderRetrying | Heartbeat
 
 
 class ModelProvider(Protocol):
@@ -107,6 +125,9 @@ class ModelProvider(Protocol):
     - ``ToolCallReady`` carries a complete call; build it with ``tool_call_ready`` so
       invalid JSON becomes ``invalid_arguments`` instead of an exception.
     - Raise ``ProviderError`` for every vendor failure; never let vendor exceptions escape.
+    - If request.context_edits is non-empty and the provider can't apply them, raise ProviderError(retryable=False).
+        This is for scenarios like Openai that its API do not address `context_edits`, the error should be propagated
+        otherwise harness believes old tool results are being cleared, while it is not the case.
     - Closing the stream early (``aclose``) must close the underlying connection.
     """
 

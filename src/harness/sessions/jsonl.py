@@ -1,22 +1,19 @@
 import asyncio
 import fcntl
 import logging
-import os
 import shutil
 import stat
 from collections.abc import Sequence
 from pathlib import Path
-from uuid import uuid4
 
 from pydantic import ValidationError
 
 from harness.core import ConversationStore, HarnessError, Message
 from harness.sessions.files import (
     append_line,
-    session_file,
-    fsync_dir,
     get_lock_path,
-    fsync_durable,
+    replace_file,
+    session_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,49 +129,11 @@ class JsonlConversationStore:
         path = session_file(self._root, session_id, self._chat_file_name)
         return await asyncio.to_thread(self._read_file, path)
 
-    @staticmethod
-    def _remove_orphan_temp_files_if_any(path: Path) -> None:
-        """Clean up any temp file from a crashed replace."""
-        for orphan in path.parent.glob(f"{path.name}.*.tmp"):
-            orphan.unlink(missing_ok=True)
-
-    def _replace_locked(self, path: Path, data:bytes)->None:
-        tmp_file_path = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
-        try:
-            with open(tmp_file_path, "wb") as tmp_file:
-                tmp_file.write(data) # handover to buffer
-                tmp_file.flush()  # handover to os
-                fsync_durable(tmp_file.fileno())  # handover to file itself. we need to make it hardcode store_durable, just in case of any possible issue like electricity cut off all data would get lost :()
-
-            os.replace(tmp_file_path, path)
-            fsync_dir(path.parent)
-
-        except BaseException: # also to cover ctrl+c
-            tmp_file_path.unlink(missing_ok=True)
-            raise
-
-
-
-    def _replace_file(self, path:Path, data:bytes) -> None:
-        # protecting chat history files from other users on the same machine
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-
-        lock_path = get_lock_path(path)
-
-        with open(lock_path, "ab") as lock_file:
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
-            try:
-                self._remove_orphan_temp_files_if_any(path)
-                self._replace_locked(path, data)
-            finally:
-                fcntl.flock(lock_file, fcntl.LOCK_UN)
-
-
     async def replace(self, session_id:str, messages:Sequence[Message])->None:
 
         path = session_file(self._root, session_id, self._chat_file_name)
         messages_in_bytes = b"".join(m.model_dump_json().encode('utf-8')+b'\n' for m in messages )
-        await asyncio.to_thread(self._replace_file, path, messages_in_bytes)
+        await asyncio.to_thread(replace_file, path, messages_in_bytes)
 
 
 _check: ConversationStore = JsonlConversationStore(Path("."))

@@ -9,6 +9,7 @@ version = "0.1.0"
 description = "This project is meant to be a general purpose harness for different kind of agentic tasks."
 requires-python = ">=3.13"
 dependencies = [
+    "openai>=3.65.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
 ]
@@ -46,7 +47,7 @@ type = "layers"
 layers = [
     "harness.clients",
     "harness.runtime",
-    "harness.tools | harness.sessions | harness.engines",
+    "harness.tools | harness.sessions | harness.engines | harness.providers | harness.context",
     "harness.core"
 ]
 # 2. Contract for allowed imports

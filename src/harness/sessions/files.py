@@ -1,11 +1,12 @@
 import fcntl
 import logging
-import re
 import os
-from pathlib import Path
+import re
 import sys
-from harness.core import HarnessError
+from pathlib import Path
+from uuid import uuid4
 
+from harness.core import HarnessError
 
 logger = logging.getLogger(__name__)
 
@@ -63,5 +64,35 @@ def append_line(path: Path, line: bytes, *, durable: bool = False) -> None:
 
             if durable:
                 fsync_dir(path.parent)
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+def replace_file(path: Path, data: bytes) -> None:
+    """Atomically replace a file under the exclusive lock (temp file → fsync → rename)."""
+
+    # protecting chat history files from other users on the same machine
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock_path = get_lock_path(path)
+    with open(lock_path, "ab") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            # first clean up any residuals of temp files from any possible crash!
+            for orphan in path.parent.glob(f"{path.name}.*.tmp"):
+                orphan.unlink(missing_ok=True)
+                
+            tmp = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
+            try:
+                with open(tmp, "wb") as file:
+                    # handover to buffer
+                    file.write(data)
+                    # handover to os
+                    file.flush()
+                    # handover to the file itself, we need to make it hardcode store_durable, just in case of any possible issue like electricity cut off all data would get lost
+                    fsync_durable(file.fileno())
+                os.replace(tmp, path)
+                fsync_dir(path.parent)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
