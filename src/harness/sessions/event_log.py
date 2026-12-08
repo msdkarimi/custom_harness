@@ -2,7 +2,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from harness.core import AnyEvent, Event, EventAdapter, TextDelta
+from harness.core import AnyEvent, Event, EventAdapter, ModelCallStarted, TextDelta
 from harness.sessions.files import append_line, session_file
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,7 @@ class JsonlEventLog:
         root: Path,
         *,
         file_name: str = "updates.jsonl",
-        skip: tuple[type[Event], ...] = (TextDelta,),
+        skip: tuple[type[Event], ...] = (TextDelta, ModelCallStarted),
         durable: bool = False,
     ) -> None:
         self._root = root

@@ -84,3 +84,11 @@ class Settings(BaseSettings):
     openai_include_usage: bool = True
     openai_max_tokens_param: Literal["max_completion_tokens", "max_tokens"] = "max_completion_tokens"
     openai_send_cache_key: bool = True
+
+    # --- monitoring ---
+    langfuse_enabled: bool = False
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: str = "https://cloud.langfuse.com"
+    langfuse_environment: str = "development"
+    langfuse_capture_content: bool = False  # True sends prompts, answers and tool results to Langfuse

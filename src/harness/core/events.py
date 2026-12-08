@@ -7,6 +7,7 @@ from pydantic import Field, TypeAdapter
 from harness.core.limits import LimitViolation
 from harness.core.messages import Message, ToolCall
 from harness.core.model import HarnessModel
+from harness.core.provider import ModelRequest
 from harness.core.tools import ToolResult
 
 
@@ -109,6 +110,11 @@ class ContextEdited(Event):
     cleared_tool_uses: int = Field(default=0, ge=0)
     cleared_input_tokens: int = Field(default=0, ge=0)
 
+class ModelCallStarted(Event):
+    """One model call begins. For telemetry only: carries the full request, so it is never logged."""
+    kind: Literal["model_call_started"] = "model_call_started"
+    request: ModelRequest
+
 AnyEvent = Annotated[
     TurnStarted
     | TextDelta
@@ -122,7 +128,8 @@ AnyEvent = Annotated[
     | UserMessageAdded
     | NoticeEmitted
     | HistoryRewritten
-    | ContextEdited,
+    | ContextEdited
+    | ModelCallStarted,
     Field(discriminator="kind")
 ]
 

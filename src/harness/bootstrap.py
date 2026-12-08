@@ -1,6 +1,8 @@
 import logging
 import sys
 
+from langfuse import Langfuse, is_langfuse_span
+
 from harness.context import (
     AgeProjector,
     AgePruner,
@@ -10,6 +12,7 @@ from harness.context import (
 )
 from harness.core import (
     Engine,
+    EventSink,
     HarnessError,
     HistoryPruner,
     ModelProvider,
@@ -34,6 +37,7 @@ from harness.sessions import (
     NullEventSink,
 )
 from harness.settings import Settings
+from harness.telemetry import LangfuseSink
 
 
 def configure_logger(level:str)->None:
@@ -68,6 +72,20 @@ def _clearing(s: Settings) -> ToolUseClearing:
         exclude_tools=s.clear_exclude_tools,
         clear_tool_inputs=s.clear_tool_inputs,
     )
+
+def build_sink(s: Settings) -> EventSink:
+    if not s.langfuse_enabled:
+        return NullEventSink()
+    if s.langfuse_public_key is None or s.langfuse_secret_key is None:
+        raise HarnessError("HARNESS_LANGFUSE_PUBLIC_KEY and HARNESS_LANGFUSE_SECRET_KEY are required")
+    client = Langfuse(
+        public_key=s.langfuse_public_key,
+        secret_key=s.langfuse_secret_key.get_secret_value(),
+        base_url=s.langfuse_base_url,
+        environment=s.langfuse_environment,
+        should_export_span=is_langfuse_span,  # only our spans, nothing from other libraries
+    )
+    return LangfuseSink(client, capture_content=s.langfuse_capture_content)
 
 def build_context_reduction(s: Settings) -> tuple[RequestProjector, HistoryPruner]:
     if s.provider == "anthropic":
@@ -160,14 +178,16 @@ def build_session(session_id:str, settings:Settings)->Session:
         max_bytes=settings.store_max_bytes,
         max_items=settings.store_max_items,
     )
-    sink = NullEventSink()
-    # sink = FanOutSink(telemetry_a, telemetry_b) # one needed!
+
 
     event_log = JsonlEventLog(settings.sessions_dir, durable=settings.store_durable)
 
     projector, pruner = build_context_reduction(settings)
 
     meta_store = JsonSessionMetaStore(settings.sessions_dir)
+
+    sink = build_sink(settings)
+    # sink = FanOutSink(telemetry_a, telemetry_b) # one needed!
 
     return Session(
         session_id,
