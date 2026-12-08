@@ -10,6 +10,7 @@ from harness.core.model import HarnessModel
 
 class SessionMeta(HarnessModel):
     """Per-session state that is not part of the conversation."""
+    user_id: str | None = None
     prompt_index: int = Field(default=0, ge=0)  # user prompts so far
     system_prompt: str | None = None  # frozen at the first turn
     context_tokens: int | None = Field(default=None, ge=0)  # last reported prompt size

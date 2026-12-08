@@ -39,6 +39,7 @@ class BaseEngine(ABC):
             return given_event.model_copy(
                 update={
                     "session_id":ctx.session_id,
+                    "user_id":ctx.user_id,
                     "turn_id":ctx.turn_id,
                     "seq": next(seq),
                     "time_stamp": datetime.now(UTC),

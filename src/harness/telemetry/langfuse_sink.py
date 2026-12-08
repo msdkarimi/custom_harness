@@ -60,9 +60,9 @@ class LangfuseSink:
                 turn.generation.update(completion_start_time=event.time_stamp)
             return
 
-        with propagate_attributes(session_id=event.session_id, trace_name="turn"):
+        with propagate_attributes(user_id=event.user_id or None, session_id=event.session_id, trace_name="turn"):
             if isinstance(event, UserMessageAdded):
-                if turn is not None:  # the caller closed the last turn early: no TurnEnded came
+                if turn is not None:  # earlier a caller closed the last turn without `TurnEnded` event received!
                     self._close(event.session_id, turn, "abandoned", "WARNING")
                 self._turns[event.session_id] = _Turn(
                     turn_id=event.turn_id,
@@ -129,7 +129,7 @@ class LangfuseSink:
                 open_item.update(level=level, status_message=status).end()
         self._turns.pop(session_id, None)
 
-    # ---------- contents ----------
+    # --- contents ---
 
     def _text(self, text: str) -> str | None:
         if not self._capture:

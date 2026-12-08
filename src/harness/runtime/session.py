@@ -19,6 +19,7 @@ from harness.core import (
     Role,
     SessionMeta,
     SessionMetaStore,
+    SessionOwnershipError,
     ToolCallEnded,
     ToolSpec,
     TurnContext,
@@ -39,6 +40,7 @@ class Session:
         self,
         session_id: str,
         *,
+        user_id: str,
         engine: Engine,
         store: ConversationStore,
         sink: EventSink,
@@ -57,6 +59,8 @@ class Session:
 
         if self._pruner.rewrites_history and event_log is None:
             raise ValueError("a history pruner needs an event log: it keeps the tool results the pruner clears")
+
+        self._user_id = user_id
 
         self._session_id = session_id
         self._engine = engine
@@ -80,9 +84,13 @@ class Session:
 
 
     async def _load_meta(self) -> SessionMeta:
+        meta = self._meta
         if self._meta_store is not None:
-            self._meta =  await self._meta_store.load(self._session_id)
-        return self._meta
+            meta = await self._meta_store.load(self._session_id)
+        if meta.user_id not in (None, self._user_id):
+            raise SessionOwnershipError(f"session {self._session_id} belongs to another user")
+        self._meta = meta
+        return meta
 
     async def _save_meta(self, meta: SessionMeta) -> None:
         self._meta = meta
@@ -146,13 +154,17 @@ class Session:
             cancel = asyncio.Event()
             self._cancel = cancel
             # handling unbounded error in finally block if something breaks before/during reading the session meta
-            meta:SessionMeta | None = None
+
             completed = False
+
+            # handling session metadata
+            meta: SessionMeta = await self._load_meta()
 
             try:
                 turn_id = self._new_turn_id()
                 user_message = Message(role=Role.USER, content=text)
                 user_msg_added = UserMessageAdded(
+                    user_id=self._user_id,
                     session_id=self._session_id,
                     turn_id=turn_id,
                     message=user_message)
@@ -161,14 +173,14 @@ class Session:
                 await self._store.append(self._session_id, user_message) # store
                 await self._emit(user_msg_added) # notify
 
-                # handling session metadata
-                meta = await self._load_meta()
+
                 frozen = meta.system_prompt if meta.system_prompt is not None else self._system_prompt
 
                 if frozen != self._system_prompt:
                     logger.info("Session %s keeps its saved system prompt", self._session_id)
 
                 meta = meta.model_copy(update={
+                    "user_id": self._user_id,
                     "prompt_index": meta.prompt_index + 1,
                     "system_prompt": frozen,})
                 await self._save_meta(meta)
@@ -205,6 +217,7 @@ class Session:
 
                     rewritten = HistoryRewritten(
                         session_id=self._session_id, turn_id=turn_id,
+                        user_id=self._user_id,
                         repaired_inserted=repair.inserted,
                         duplicates_removed=repair.duplicates_removed,
                         orphans_stripped=len(repair.stripped_ids),
@@ -219,6 +232,7 @@ class Session:
 
                 ctx = TurnContext(
                     session_id=self._session_id,
+                    user_id=self._user_id,
                     turn_id=turn_id,
                     system_prompt=frozen,
                     messages=messages,
@@ -276,6 +290,7 @@ class Session:
         return self._lock.locked()
 
     async def history(self)->tuple[Message, ...]:
+        await self._load_meta()  # checks the ownership
         return await self._store.load(self._session_id)
 
 

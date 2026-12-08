@@ -58,7 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     session_id = args.session or uuid4().hex
 
     try:
-        session = build_session(session_id, settings)
+        session = build_session(session_id, settings, user_id=settings.user_id)
         asyncio.run(_chat(session, session_id))
     except HarnessError as exc:
         # Expected failures (unknown engine, bad session id, unreadable history): one line, no traceback.

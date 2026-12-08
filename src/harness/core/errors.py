@@ -15,6 +15,9 @@ class ProviderContractError(HarnessError):
 class EmptyResponseError(HarnessError):
     """The model returned no text and no tool calls."""
 
+class SessionOwnershipError(HarnessError):
+    """The session belongs to another user."""
+
 class ProviderErrorKind(StrEnum):
     """Provider-neutral failure kinds. Adapters map vendor errors onto these."""
 

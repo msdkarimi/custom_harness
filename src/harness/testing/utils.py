@@ -25,6 +25,7 @@ def make_ctx(
         session_id: str = "session_1",
 ) -> TurnContext:
     return TurnContext(
+        user_id="user_1",
         tools=tuple(tools),
         max_steps=max_steps,
         turn_id=turn_id,

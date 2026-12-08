@@ -24,6 +24,7 @@ class StopReason(StrEnum):
 class Event(HarnessModel):
     """Base class for events. properties will be stamped by engine, because it has right knowledge about the context under execution."""
     session_id: str = ""
+    user_id: str = ""
     turn_id: str = ""
     seq: int = -1
     time_stamp: datetime =  Field(default_factory=lambda: datetime.now(UTC))

@@ -6,6 +6,7 @@ from harness.core.errors import (
     ProviderContractError,
     ProviderError,
     ProviderErrorKind,
+    SessionOwnershipError,
 )
 from harness.core.events import (
     AnyEvent,
@@ -128,6 +129,7 @@ __all__ = [
     "SessionLimit",
     "SessionMeta",
     "SessionMetaStore",
+    "SessionOwnershipError",
     "SessionUsage",
     "Severity",
     "StopReason",

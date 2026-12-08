@@ -170,7 +170,7 @@ def build_provider(s:Settings)->ModelProvider:
     )
     return RetryingProvider(IdleTimeoutProvider(adapter, idle_seconds=s.idle_secs), policy)
 
-def build_session(session_id:str, settings:Settings)->Session:
+def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
 
     store = JsonlConversationStore(
         settings.sessions_dir,
@@ -191,6 +191,7 @@ def build_session(session_id:str, settings:Settings)->Session:
 
     return Session(
         session_id,
+        user_id=user_id,
         engine=build_engine(settings, projector),
         store=store,
         sink=sink,

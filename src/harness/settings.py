@@ -19,8 +19,7 @@ class Settings(BaseSettings):
     model: str | None = None
     api_key: SecretStr | None = None
 
-
-
+    user_id: str = Field(default="local", pattern=r"^[A-Za-z0-9_-]{1,200}$")
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 

@@ -15,6 +15,8 @@ class TurnContext(HarnessModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True) # in order to merge with Harnedd model
 
+    user_id: str
+
     session_id: str
     turn_id : str
 
