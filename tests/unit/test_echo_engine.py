@@ -19,7 +19,7 @@ async def test_echoes_last_message() -> None:
 
 
 async def test_empty_history_does_not_crash() -> None:
-    ctx = TurnContext(session_id="s1", turn_id="t1")  # no messages
+    ctx = TurnContext(session_id="s1", user_id="user_1", turn_id="t1")  # no messages
 
     events = await collect_events(engine=EchoEngine(), ctx=ctx)
 

@@ -42,6 +42,7 @@ def make_session(
 ) -> Session:
     return Session(
         session_id,
+        user_id="user_1",
         engine=engine,
         store=store if store is not None else InMemoryConversationStore(),
         sink=sink if sink is not None else NullEventSink(),
@@ -206,6 +207,7 @@ async def test_new_session_on_same_store_resumes_history() -> None:
 async def test_turn_ids_come_from_factory() -> None:
     session = Session(
         "s1",
+        user_id="user_1",
         engine=FakeEngine([[FakeText(text="a")], [FakeText(text="b")]]),
         store=InMemoryConversationStore(),
         sink=NullEventSink(),
@@ -376,6 +378,7 @@ async def test_engine_failure_ends_turn_with_error() -> None:
 async def test_input_at_limit_is_accepted() -> None:
     session = Session(
         "s1",
+        user_id="user_1",
         engine=FakeEngine([[FakeText(text="ok")]]),
         store=InMemoryConversationStore(),
         sink=NullEventSink(),
@@ -391,6 +394,7 @@ async def test_input_over_limit_is_rejected_and_not_saved() -> None:
     store = InMemoryConversationStore()
     session = Session(
         "s1",
+        user_id="user_1",
         engine=FakeEngine([]),
         store=store,
         sink=NullEventSink(),
@@ -407,6 +411,7 @@ def test_max_input_chars_must_be_positive() -> None:
     with pytest.raises(ValueError):
         Session(
             "s1",
+            user_id="user_1",
             engine=FakeEngine([]),
             store=InMemoryConversationStore(),
             sink=NullEventSink(),
@@ -422,6 +427,7 @@ async def test_missing_tool_call_result_is_handled_by_repair() -> None:
     engine = FakeEngine([[FakeToolCall(name="tool_with_missing_result", call_id="1a2b3c")]])
     session = Session(
         "s1",
+        user_id="user_1",
         engine=engine,
         store=store,
         sink=NullEventSink(),

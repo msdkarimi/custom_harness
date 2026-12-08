@@ -26,6 +26,7 @@ def make_session(
 ) -> Session:
     return Session(
         "s1",
+        user_id="user_1",
         engine=engine,
         store=store if store is not None else InMemoryConversationStore(),
         sink=NullEventSink(),
