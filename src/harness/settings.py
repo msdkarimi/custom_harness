@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     openai_include_usage: bool = True
     openai_max_tokens_param: Literal["max_completion_tokens", "max_tokens"] = "max_completion_tokens"
     openai_send_cache_key: bool = True
+    openai_api: Literal["chat", "responses"] = "chat"  # "responses": reasoning + tools; "chat": local servers
+    openai_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
     # --- monitoring ---
     langfuse_enabled: bool = False
@@ -91,3 +93,19 @@ class Settings(BaseSettings):
     langfuse_base_url: str = "https://cloud.langfuse.com"
     langfuse_environment: str = "development"
     langfuse_capture_content: bool = False  # True sends prompts, answers and tool results to Langfuse
+
+    # --- for workspace ---
+    workspace_dir: Path = Path()  # the folder you start the harness in
+    blocked_files: tuple[str, ...] = ()
+    skipped_names: tuple[str, ...] = (
+        ".git", ".idea", ".venv", "venv", "node_modules", "__pycache__", ".DS_Store",
+        ".mypy_cache", ".pytest_cache", ".ruff_cache", ".import_linter_cache",
+    )
+
+    # --- read_file ---
+    read_file_max_lines: int = Field(default=1_000, ge=1)
+    read_file_max_line_chars: int = Field(default=2_000, ge=1)
+    read_file_max_chars: int = Field(default=80_000, ge=1)  # about 20k tokens
+
+    # --- list_dir ---
+    list_dir_max_entries: int = Field(default=300, ge=1)

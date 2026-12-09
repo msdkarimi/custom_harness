@@ -1,10 +1,12 @@
 from collections.abc import Awaitable, Callable, Iterable
 
-from pydantic import Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 
+from harness.core.errors import HarnessError
 from harness.core.messages import Message, Role, ToolCall
 from harness.core.model import HarnessModel
 
+DEFAULT_MAX_OUTPUT_CHARS = 40_000  # about 10k tokens; put this below the imports
 
 class ToolResult(HarnessModel):
     """Result of a tool call."""
@@ -39,27 +41,82 @@ class ToolSpec(HarnessModel):
     read_only: bool = False
     concurrency_safe: bool = False
     needs_approval: bool = False
+    max_output_chars: int = Field(default=DEFAULT_MAX_OUTPUT_CHARS, ge=1)
+
+def define_tool[A: BaseModel](
+    *,
+    name: str,
+    description: str,
+    args: type[A],
+    handler: Callable[[A, ToolCallContext], Awaitable[ToolResult]],
+    read_only: bool = False,
+    concurrency_safe: bool = False,
+    needs_approval: bool = False,
+    max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
+) -> ToolSpec:
+    """Build a tool from a pydantic model: one class gives the schema, the validation and the types."""
+
+    async def validated(raw: dict[str, JsonValue], ctx: ToolCallContext) -> ToolResult:
+        try:
+            parsed = args.model_validate(raw)
+        except ValidationError as exc:
+            validation_error_explanation = _explain(name, exc)
+            return ToolResult(content=validation_error_explanation, is_error=True)
+        return await handler(parsed, ctx)
+
+    return ToolSpec(
+        name=name,
+        description=description,
+        input_schema=args.model_json_schema(),
+        handler=validated,
+        read_only=read_only,
+        concurrency_safe=concurrency_safe,
+        needs_approval=needs_approval,
+        max_output_chars=max_output_chars,
+    )
 
 
-async  def invoke_tool(
-        tools: Iterable[ToolSpec],
-        call: ToolCall,
-        *,
-        session_id: str,
-        turn_id: str,
-)->ToolResult:
-    """Invoke given tool if exists."""
-    tool:ToolSpec | None = next((t for t in tools if t.name == call.name), None)
+def _explain(name: str, exc: ValidationError) -> str:
+    """Tell the model which argument is wrong, so it can fix the call."""
+    problems = [
+        f"- {'.'.join(str(part) for part in e['loc']) or 'arguments'}: {e['msg']}"
+        for e in exc.errors(include_url=False, include_input=False)
+    ]
+    return "\n".join([f"Invalid arguments for tool `{name}`:", *problems, "Fix them and call the tool again."])
 
+
+def _cap(result: ToolResult, limit: int) -> ToolResult:
+    """Keep the start and the end: command output often has its error on the last lines."""
+    text = result.content
+    if len(text) <= limit:
+        return result
+    head = (limit + 1) // 2
+    tail = limit - head
+    marker = f"\n\n[... {len(text) - limit} characters removed; narrow the request to see them ...]\n\n"
+    return result.model_copy(update={"content": text[:head] + marker + text[len(text) - tail:]})
+
+
+
+async def invoke_tool(
+    tools: Iterable[ToolSpec],
+    call: ToolCall,
+    *,
+    session_id: str,
+    turn_id: str,
+) -> ToolResult:
+    """Run one tool call. Failures become error results, so the model can react to them."""
+    tool = next((t for t in tools if t.name == call.name), None)
     if tool is None:
-        return ToolResult(content=f"Unknown tool: {call.name!r}", is_error=True) # maybe llm has selected wrong name! :(
+        return ToolResult(content=f"Unknown tool: {call.name!r}", is_error=True)
 
     ctx = ToolCallContext(session_id=session_id, turn_id=turn_id, call_id=call.id)
-
     try:
-        return await tool.handler(call.arguments, ctx)
-    except Exception as exc: # noqa: BLE001
-        return ToolResult(content=f"{type(exc).__name__}, {exc}", is_error=True)
+        result = await tool.handler(call.arguments, ctx)
+    except HarnessError as exc:  # expected, e.g. a refused path: the message is written for the model
+        result = ToolResult(content=str(exc), is_error=True)
+    except Exception as exc:  # noqa: BLE001 - a broken tool must not end the turn
+        result = ToolResult(content=f"{type(exc).__name__}: {exc}", is_error=True)
+    return _cap(result, tool.max_output_chars)
 
 
 def tool_result_message(call: ToolCall, result: ToolResult) -> Message:

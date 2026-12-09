@@ -61,6 +61,7 @@ class OpenAIChatProvider:
         send_cache_key: bool = True,
         timeout: float = 600.0,
         client: openai.AsyncOpenAI | None = None,  # injectable for tests
+        reasoning_effort: str | None = None,
     ) -> None:
         self._client = client or openai.AsyncOpenAI(
             api_key=api_key,
@@ -71,6 +72,7 @@ class OpenAIChatProvider:
         self._include_usage = include_usage
         self._max_tokens_param = max_tokens_param
         self._send_cache_key = send_cache_key
+        self._reasoning_effort = reasoning_effort
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ProviderEvent]:
         if request.context_edits:
@@ -153,6 +155,8 @@ class OpenAIChatProvider:
         }
         if request.tools:
             params["tools"] = to_openai_tools(request.tools)
+        if self._reasoning_effort is not None:
+            params["reasoning_effort"] = self._reasoning_effort
         if self._include_usage:
             params["stream_options"] = {"include_usage": True}
         if self._send_cache_key and request.cache_key:
@@ -243,8 +247,8 @@ def _is_overflow(exc: openai.APIStatusError) -> bool:
     return any(hint in text for hint in _OVERFLOW_HINTS)
 
 
-def _stream_error_kind(exc: openai.APIError) -> tuple[K, bool]:
-    text = f"{exc.code or ''} {exc.type or ''} {exc.message}".lower()
+def stream_error_kind(*parts: str | None) -> tuple[K, bool]:
+    text = " ".join(part or "" for part in parts).lower()
     if "insufficient_quota" in text:
         return K.QUOTA, False
     if any(hint in text for hint in _OVERFLOW_HINTS):
@@ -276,6 +280,6 @@ def map_openai_error(exc: openai.APIError) -> ProviderError:
         case openai.InternalServerError():
             kind, retry = (K.OVERLOADED if status == 503 else K.SERVER), True
         case _:
-            kind, retry = _stream_error_kind(exc)
+            kind, retry = stream_error_kind(exc.code, exc.type, exc.message)
     retry_after = _retry_after(exc) if isinstance(exc, openai.APIStatusError) else None
     return ProviderError(str(exc), kind=kind, retryable=retry, status_code=status, retry_after=retry_after)

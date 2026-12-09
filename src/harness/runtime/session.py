@@ -155,12 +155,15 @@ class Session:
             self._cancel = cancel
             # handling unbounded error in finally block if something breaks before/during reading the session meta
 
+            meta: SessionMeta | None = None
             completed = False
 
-            # handling session metadata
-            meta: SessionMeta = await self._load_meta()
+
 
             try:
+                # handling session metadata
+                meta = await self._load_meta()
+
                 turn_id = self._new_turn_id()
                 user_message = Message(role=Role.USER, content=text)
                 user_msg_added = UserMessageAdded(

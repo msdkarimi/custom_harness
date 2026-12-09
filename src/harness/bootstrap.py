@@ -20,12 +20,14 @@ from harness.core import (
     NoPruner,
     PruningPolicy,
     RequestProjector,
+    ToolSpec,
     ToolUseClearing,
 )
 from harness.engines import EchoEngine, LoopEngine
 from harness.providers import (
     IdleTimeoutProvider,
     OpenAIChatProvider,
+    OpenAIResponsesProvider,
     RetryingProvider,
     RetryPolicy,
 )
@@ -38,6 +40,7 @@ from harness.sessions import (
 )
 from harness.settings import Settings
 from harness.telemetry import LangfuseSink
+from harness.tools import ReadFileLimits, Workspace, list_dir_tool, read_file_tool
 
 
 def configure_logger(level:str)->None:
@@ -157,18 +160,43 @@ def build_provider(s:Settings)->ModelProvider:
     if s.provider != "openai" and s.base_url is None:
         raise HarnessError(f"HARNESS_BASE_URL is required for provider {s.provider!r}")
 
-    adapter = OpenAIChatProvider(
-        api_key=s.api_key.get_secret_value() if s.api_key else "not-needed",
-        base_url=s.base_url,
-        include_usage=s.openai_include_usage,
-        max_tokens_param=s.openai_max_tokens_param,
-        send_cache_key=s.openai_send_cache_key,
-        timeout=s.request_timeout_secs,
-    )
+    api_key = s.api_key.get_secret_value() if s.api_key else "not-needed"
+    adapter: ModelProvider
+    match s.openai_api:
+        case "responses":
+            adapter = OpenAIResponsesProvider(
+                api_key=api_key,
+                base_url=s.base_url,
+                reasoning_effort=s.openai_reasoning_effort,
+                send_cache_key=s.openai_send_cache_key,
+                timeout=s.request_timeout_secs,
+            )
+        case "chat":
+            adapter = OpenAIChatProvider(
+                api_key=api_key,
+                base_url=s.base_url,
+                include_usage=s.openai_include_usage,
+                max_tokens_param=s.openai_max_tokens_param,
+                send_cache_key=s.openai_send_cache_key,
+                timeout=s.request_timeout_secs,
+                reasoning_effort=s.openai_reasoning_effort,
+            )
     policy = RetryPolicy(
         max_attempts=s.retry_max_attempts, base_delay=s.retry_base_delay, max_delay=s.retry_max_delay,
     )
     return RetryingProvider(IdleTimeoutProvider(adapter, idle_seconds=s.idle_secs), policy)
+
+def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
+    workspace = Workspace(s.workspace_dir, blocked=s.blocked_files, skipped=s.skipped_names)
+    limits = ReadFileLimits(
+        max_lines=s.read_file_max_lines,
+        max_line_chars=s.read_file_max_line_chars,
+        max_chars=s.read_file_max_chars,
+    )
+    return (
+        list_dir_tool(workspace, max_entries=s.list_dir_max_entries),
+        read_file_tool(workspace, limits),
+    )
 
 def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
 
@@ -200,5 +228,6 @@ def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
         pruner=pruner,
         event_log=event_log,
         meta_store=meta_store,
+        tools=build_tools(settings),
         chars_per_token=settings.chars_per_token,
     )

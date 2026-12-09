@@ -1,4 +1,5 @@
 from harness.providers.openai_chat import OpenAIChatProvider
+from harness.providers.openai_responses import OpenAIResponsesProvider
 from harness.providers.resilience import (
     IdleTimeoutProvider,
     RetryingProvider,
@@ -8,6 +9,7 @@ from harness.providers.resilience import (
 __all__=[
     "IdleTimeoutProvider",
     "OpenAIChatProvider",
+    "OpenAIResponsesProvider",
     "RetryPolicy",
     "RetryingProvider",
 ]

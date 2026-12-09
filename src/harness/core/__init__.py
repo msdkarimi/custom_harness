@@ -29,7 +29,7 @@ from harness.core.events import (
     UserMessageAdded,
 )
 from harness.core.limits import SessionLimit, SessionUsage, Severity
-from harness.core.messages import Message, MessageOrigin, Role, ToolCall
+from harness.core.messages import Message, MessageOrigin, ProviderBlocks, Role, ToolCall
 from harness.core.model import HarnessModel
 from harness.core.projection import (
     HARD_CLEAR_PLACEHOLDER,
@@ -80,6 +80,7 @@ from harness.core.tools import (
     ToolResult,
     ToolSchema,
     ToolSpec,
+    define_tool,
     invoke_tool,
     tool_result_message,
 )
@@ -116,6 +117,7 @@ __all__ = [
     "NoProjection",
     "NoPruner",
     "NoticeEmitted",
+    "ProviderBlocks",
     "ProviderContractError",
     "ProviderError",
     "ProviderErrorKind",
@@ -151,6 +153,7 @@ __all__ = [
     "Usage",
     "UsageReported",
     "UserMessageAdded",
+    "define_tool",
     "estimate_context_tokens",
     "history_chars",
     "invalid_arguments_result",

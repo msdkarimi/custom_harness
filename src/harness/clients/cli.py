@@ -9,6 +9,8 @@ from harness.core import (
     NoticeEmitted,
     StopReason,
     TextDelta,
+    ToolCallEnded,
+    ToolCallStarted,
     TurnEnded,
 )
 from harness.runtime import Session
@@ -84,6 +86,13 @@ class Repl:
             case NoticeEmitted(text=text):
                 self._end_line()
                 self._write(f"[{text}]\n")
+            case ToolCallStarted(call=call):
+                self._end_line()
+                self._write(f"[{call.name} {str(call.arguments)[:200]}]\n")
+            case ToolCallEnded(call=call, result=result) if result.is_error:
+                self._end_line()
+                self._write(f"[{call.name} failed: {result.content[:200]!r}]\n")
+
             case _:
                 pass  # TurnStarted, tool events, usage: not shown in this simple client
 

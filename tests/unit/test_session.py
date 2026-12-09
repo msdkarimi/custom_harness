@@ -17,6 +17,7 @@ from harness.core import (
     TextDelta,
     ToolCall,
     ToolSpec,
+    UserMessageAdded,
 )
 from harness.engines import FakeEngine, FakeFailure, FakeText, FakeToolCall
 from harness.runtime.repair import INTERRUPTED_TOOL_RESULT
@@ -229,7 +230,8 @@ async def test_caller_and_sink_see_same_events() -> None:
 
     events = await collect_events_via_session(session, "hi")
 
-    assert events == sink.events
+    assert isinstance(sink.events[0], UserMessageAdded)
+    assert sink.events[1:] == events
 
 
 async def test_broken_sink_does_not_break_turn(caplog: pytest.LogCaptureFixture) -> None:
