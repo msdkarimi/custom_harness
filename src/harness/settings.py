@@ -102,6 +102,9 @@ class Settings(BaseSettings):
         ".mypy_cache", ".pytest_cache", ".ruff_cache", ".import_linter_cache",
     )
 
+    # --- tools ---
+    tool_max_output_chars: int = Field(default=40_000, ge=1)  # about 10k tokens
+
     # --- read_file ---
     read_file_max_lines: int = Field(default=1_000, ge=1)
     read_file_max_line_chars: int = Field(default=2_000, ge=1)
@@ -109,3 +112,14 @@ class Settings(BaseSettings):
 
     # --- list_dir ---
     list_dir_max_entries: int = Field(default=300, ge=1)
+
+
+    # --- grep (ripgrep) ---
+    grep_command: str = "rg"  # a name on PATH, or a full path to rg / rg.exe
+    grep_max_matches: int = Field(default=200, ge=1)
+    grep_max_line_chars: int = Field(default=500, ge=1)
+    grep_max_file_bytes: int = Field(default=5_000_000, ge=1)
+    grep_timeout_secs: float = Field(default=60.0, gt=0)
+    grep_auto_install: bool = True  # download the official release once if rg is missing
+    grep_install_timeout_secs: float = Field(default=30.0, gt=0)
+    vendor_dir: Path = Path.home() / "harness" / "vendor" # in case of downloading the official release

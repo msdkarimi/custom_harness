@@ -40,8 +40,17 @@ from harness.sessions import (
 )
 from harness.settings import Settings
 from harness.telemetry import LangfuseSink
-from harness.tools import ReadFileLimits, Workspace, list_dir_tool, read_file_tool
+from harness.tools import (
+    GrepLimits,
+    ReadFileLimits,
+    Workspace,
+    find_ripgrep,
+    grep_tool,
+    list_dir_tool,
+    read_file_tool,
+)
 
+logger = logging.getLogger(__name__)
 
 def configure_logger(level:str)->None:
     """Third-party loggers at WARNING; harness loggers at `level`; everything to stderr."""
@@ -193,10 +202,29 @@ def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
         max_line_chars=s.read_file_max_line_chars,
         max_chars=s.read_file_max_chars,
     )
-    return (
+    tools =  [
         list_dir_tool(workspace, max_entries=s.list_dir_max_entries),
         read_file_tool(workspace, limits),
+    ]
+
+    rg = find_ripgrep(
+        s.grep_command,
+        vendor_dir=s.vendor_dir,
+        auto_install=s.grep_auto_install,
+        timeout_secs=s.grep_install_timeout_secs,
     )
+    if rg is None:
+        logger.warning("grep is off: ripgrep (%s) was not found. See the README to install it.", s.grep_command)
+    else:
+        grep_limits = GrepLimits(
+            max_matches=s.grep_max_matches,
+            max_line_chars=s.grep_max_line_chars,
+            max_file_bytes=s.grep_max_file_bytes,
+            max_output_chars=s.tool_max_output_chars,
+            timeout_secs=s.grep_timeout_secs,
+        )
+        tools.append(grep_tool(workspace, grep_limits, command=rg))
+    return tuple(tools)
 
 def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
 
