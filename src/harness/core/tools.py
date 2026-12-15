@@ -8,6 +8,12 @@ from harness.core.model import HarnessModel
 
 DEFAULT_MAX_OUTPUT_CHARS = 40_000  # about 10k tokens; put this below the imports
 
+
+
+class InvalidToolArguments(HarnessError):
+    """The model sent arguments that do not fit the tool. The message is shown to the model."""
+
+
 class ToolResult(HarnessModel):
     """Result of a tool call."""
     content: str
@@ -25,6 +31,10 @@ class ToolCallContext(HarnessModel):
 type ToolHandler = Callable[
     [dict[str, JsonValue], ToolCallContext], Awaitable[ToolResult]]
 
+# The one argument an approval is about, e.g. the command or the path. Raises InvalidToolArguments.
+type ToolSubject = Callable[[dict[str, JsonValue]], str | None]
+
+
 class ToolSchema(HarnessModel):
     """Schema for given tool."""
     name: str
@@ -40,7 +50,9 @@ class ToolSpec(HarnessModel):
     source: str = "builtin" # other possible values: mcp, skill,...
     read_only: bool = False
     concurrency_safe: bool = False
-    needs_approval: bool = False
+    needs_approval: bool = False  # ask even if the tool is read-only or only edits files
+    edits_files: bool = False  # its only side effect is changing files in the workspace
+    subject: ToolSubject | None = Field(default=None, exclude=True)
     max_output_chars: int = Field(default=DEFAULT_MAX_OUTPUT_CHARS, ge=1)
 
 def define_tool[A: BaseModel](
@@ -52,17 +64,28 @@ def define_tool[A: BaseModel](
     read_only: bool = False,
     concurrency_safe: bool = False,
     needs_approval: bool = False,
+    edits_files: bool = False,
+    subject: Callable[[A], str] | None = None,
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
 ) -> ToolSpec:
     """Build a tool from a pydantic model: one class gives the schema, the validation and the types."""
 
+    def parse(raw: dict[str, JsonValue]) -> A:
+        try:
+            return args.model_validate(raw)
+        except ValidationError as exc:
+            raise InvalidToolArguments(_explain(name, exc)) from exc
+
     async def validated(raw: dict[str, JsonValue], ctx: ToolCallContext) -> ToolResult:
         try:
-            parsed = args.model_validate(raw)
-        except ValidationError as exc:
-            validation_error_explanation = _explain(name, exc)
-            return ToolResult(content=validation_error_explanation, is_error=True)
+            parsed = parse(raw)
+        except InvalidToolArguments as exc:
+            return ToolResult(content=str(exc), is_error=True)
         return await handler(parsed, ctx)
+
+    def subject_of(raw: dict[str, JsonValue]) -> str | None:
+        parsed = parse(raw)  # also without a subject: the user is never asked about a broken call
+        return subject(parsed) if subject is not None else None
 
     return ToolSpec(
         name=name,
@@ -72,6 +95,8 @@ def define_tool[A: BaseModel](
         read_only=read_only,
         concurrency_safe=concurrency_safe,
         needs_approval=needs_approval,
+        edits_files=edits_files,
+        subject=subject_of,
         max_output_chars=max_output_chars,
     )
 

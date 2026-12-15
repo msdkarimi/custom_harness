@@ -12,6 +12,7 @@ from harness.context import (
     ToolUseClearProjector,
 )
 from harness.core import (
+    Approver,
     Engine,
     EventSink,
     HarnessError,
@@ -33,10 +34,11 @@ from harness.providers import (
     RetryingProvider,
     RetryPolicy,
 )
-from harness.runtime import Session
+from harness.runtime import PermissionGate, Session, guard_tools
 from harness.sessions import (
     JsonlConversationStore,
     JsonlEventLog,
+    JsonRuleStore,
     JsonSessionMetaStore,
     NullEventSink,
 )
@@ -263,7 +265,22 @@ def build_system_prompt(s: Settings) -> str:
         project_files=project_files,
     )
 
-def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
+def build_guarded_tools(s: Settings, approver: Approver) -> tuple[ToolSpec, ...]:
+    """The only tools a session gets: each one passes the permission gate before it runs."""
+    tools = build_tools(s)
+    unknown = set(s.always_ask_tools) - {tool.name for tool in tools}
+    if unknown:
+        raise HarnessError(f"HARNESS_ALWAYS_ASK_TOOLS names unknown tools: {', '.join(sorted(unknown))}")
+    tools = tuple(
+        tool.model_copy(update={"needs_approval": True}) if tool.name in s.always_ask_tools else tool
+        for tool in tools
+    )
+    workspace = s.workspace_dir.expanduser().resolve()
+    store = JsonRuleStore(s.permissions_dir.expanduser(), workspace=workspace)
+    return guard_tools(tools, PermissionGate(s.permission_mode, approver=approver, store=store))
+
+
+def build_session(session_id: str, settings: Settings, *, user_id: str, approver: Approver) -> Session:
 
     store = JsonlConversationStore(
         settings.sessions_dir,
@@ -293,7 +310,7 @@ def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
         pruner=pruner,
         event_log=event_log,
         meta_store=meta_store,
-        tools=build_tools(settings),
+        tools=build_guarded_tools(settings, approver=approver),
         chars_per_token=settings.chars_per_token,
         system_prompt=build_system_prompt(settings),
     )

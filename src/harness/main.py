@@ -8,7 +8,9 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from harness.bootstrap import build_session, configure_logger
+from harness.clients.approval import CliApprover
 from harness.clients.cli import Repl
+from harness.clients.terminal import Terminal
 from harness.core import HarnessError
 from harness.runtime import Session
 from harness.settings import Settings
@@ -20,16 +22,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-async def _read_line() -> str | None:
-    # input() blocks, so it runs in a thread; the event loop stays free for signals.
-    try:
-        return await asyncio.to_thread(input, "> ")
-    except EOFError:
-        return None
-
-
-async def _chat(session: Session, session_id: str) -> None:
-    repl = Repl(session, read_line=_read_line, out=sys.stdout)
+async def _chat(session: Session, session_id: str, terminal: Terminal) -> None:
+    repl = Repl(session, read_line=terminal.read_line, out=sys.stdout)
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, repl.on_interrupt)  # macOS/Linux only
     try:
@@ -58,8 +52,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     session_id = args.session or uuid4().hex
 
     try:
-        session = build_session(session_id, settings, user_id=settings.user_id)
-        asyncio.run(_chat(session, session_id))
+        terminal = Terminal()
+        approver = CliApprover(ask=terminal.ask_fresh, out=sys.stdout, max_chars=settings.approval_max_chars)
+        session = build_session(session_id, settings, user_id=settings.user_id, approver=approver)
+        asyncio.run(_chat(session, session_id, terminal))
     except HarnessError as exc:
         # Expected failures (unknown engine, bad session id, unreadable history): one line, no traceback.
         print(f"harness: {exc}", file=sys.stderr)

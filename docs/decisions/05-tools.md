@@ -3,3 +3,4 @@
 - do we need shared/exclusive lock for files when read file / edit file tools are there?
 - setting/updating working directories.
 - make changes for ctrl+c to work also on Windows machine, and other platform related settings/features.
+- add handler for  asking questions/options from user 

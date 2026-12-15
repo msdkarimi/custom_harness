@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from harness.core import PermissionMode
+
 
 class Settings(BaseSettings):
     """All configuration the harness reads from the environment. Read once, in bootstrap."""
@@ -101,6 +103,12 @@ class Settings(BaseSettings):
         ".git", ".idea", ".venv", "venv", "node_modules", "__pycache__", ".DS_Store",
         ".mypy_cache", ".pytest_cache", ".ruff_cache", ".import_linter_cache",
     )
+
+    # --- approvals ---
+    permission_mode: PermissionMode = PermissionMode.DEFAULT  # read_only, default or accept_edits
+    always_ask_tools: tuple[str, ...] = ("read_file", )  # tools that ask even if they only read, e.g. ["read_file"]
+    permissions_dir: Path = Path.home() / "harness" / "permissions"  # "always allow" answers, one file per workspace
+    approval_max_chars: int = Field(default=4_000, ge=200)  # of a call's arguments shown in the question
 
     # --- tools ---
     tool_max_output_chars: int = Field(default=40_000, ge=1)  # about 10k tokens
