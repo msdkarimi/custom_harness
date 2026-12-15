@@ -1,5 +1,6 @@
 import logging
 import sys
+from datetime import date
 
 from langfuse import Langfuse, is_langfuse_span
 
@@ -24,6 +25,7 @@ from harness.core import (
     ToolUseClearing,
 )
 from harness.engines import EchoEngine, LoopEngine
+from harness.prompts import find_project_files, load_base_prompt, render_system_prompt
 from harness.providers import (
     IdleTimeoutProvider,
     OpenAIChatProvider,
@@ -39,6 +41,7 @@ from harness.sessions import (
     NullEventSink,
 )
 from harness.settings import Settings
+from harness.skills import Skill, SkillRoot, discover_skills, skill_tool
 from harness.telemetry import LangfuseSink
 from harness.tools import (
     GrepLimits,
@@ -224,7 +227,41 @@ def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
             timeout_secs=s.grep_timeout_secs,
         )
         tools.append(grep_tool(workspace, grep_limits, command=rg))
+
+    skills = build_skills(s)
+    if skills:
+        tools.append(skill_tool(skills, max_chars=s.skill_max_chars))
+
     return tuple(tools)
+
+
+def build_skills(s: Settings) -> list[Skill]:
+    """Found once per session: skills added later appear in the next session."""
+    if not s.skills_enabled:
+        return []
+    workspace = s.workspace_dir.expanduser().resolve()
+    roots = [  # priority order: the project's skill wins over the user's on a shared name
+        SkillRoot(path=workspace / s.project_skills_dir, source="project"),
+        SkillRoot(path=s.user_skills_dir.expanduser(), source="user"),
+    ]
+    skills = discover_skills(roots, max_chars=s.skill_max_chars)
+    logger.info("skills: %s", ", ".join(skill.name for skill in skills) or "none")
+    return skills
+
+def build_system_prompt(s: Settings) -> str:
+    """Built once per session. A resumed session keeps the prompt it started with."""
+    workspace = s.workspace_dir.expanduser().resolve()
+    project_files = find_project_files(
+        workspace,
+        names=s.project_instruction_files,
+        max_chars=s.project_instructions_max_chars,
+    )
+    return render_system_prompt(
+        load_base_prompt(s.base_system_prompt_file),
+        workspace=workspace,
+        today=date.today(),
+        project_files=project_files,
+    )
 
 def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
 
@@ -258,4 +295,5 @@ def build_session(session_id:str, settings:Settings, *, user_id: str)->Session:
         meta_store=meta_store,
         tools=build_tools(settings),
         chars_per_token=settings.chars_per_token,
+        system_prompt=build_system_prompt(settings),
     )

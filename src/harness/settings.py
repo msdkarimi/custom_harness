@@ -123,3 +123,18 @@ class Settings(BaseSettings):
     grep_auto_install: bool = True  # download the official release once if rg is missing
     grep_install_timeout_secs: float = Field(default=30.0, gt=0)
     vendor_dir: Path = Path.home() / "harness" / "vendor" # in case of downloading the official release
+
+
+
+    # --- system prompt ---
+    base_system_prompt_file: str = "base_system.md"
+    project_instruction_files: tuple[str, ...] = ("AGENTS.md",)  # read from the git(if any) root down to the workspace
+    project_instructions_max_chars: int = Field(default=20_000, ge=1)  # all files together; about 5k tokens
+
+
+
+    # --- skills ---
+    skills_enabled: bool = True
+    project_skills_dir: Path = Path(".harness") / "skills"  # relative to the workspace; wins over the user's
+    user_skills_dir: Path = Path.home() / "harness" / "skills"
+    skill_max_chars: int = Field(default=30_000, ge=1)  # one SKILL.md; a larger skill is skipped with a warning
