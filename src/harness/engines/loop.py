@@ -1,13 +1,17 @@
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Final
 
 from harness.core import (
     AssistantMessageCompleted,
+    CompactionError,
+    Compactor,
     ContextEdited,
     EmptyResponseError,
     Event,
     Heartbeat,
+    HistoryCompacted,
     Message,
     ModelCallStarted,
     ModelProvider,
@@ -15,6 +19,8 @@ from harness.core import (
     NoProjection,
     NoticeEmitted,
     ProviderContractError,
+    ProviderError,
+    ProviderErrorKind,
     ProviderFinished,
     ProviderRetrying,
     ProviderStopReason,
@@ -50,6 +56,15 @@ _TURN_STOP: Final = {
 }
 
 
+@dataclass
+class _Compacted:
+    """What one compaction attempt did. ``messages`` is set when the history is shorter now."""
+
+    messages: list[Message] | None = None
+    cancelled: bool = False
+    failed: bool = False  # the summary did not work; a warning was shown
+
+
 class LoopEngine(BaseEngine):
     """Model → tools → model, until the model stops calling tools.
 
@@ -58,6 +73,8 @@ class LoopEngine(BaseEngine):
     - Cancel interrupts a silent stream or a running tool; dangling calls are
       repaired at the next turn start.
     - ProviderError propagates; BaseEngine turns it into EngineFailed + ERROR.
+    - With a compactor, older messages are summarized before a call that would be too long, and once per turn
+      after the provider refused a call as too long. A summary that fails is not tried again in the same turn.
     """
 
     name = "loop"
@@ -67,7 +84,8 @@ class LoopEngine(BaseEngine):
                  model: str,
                  projector : RequestProjector | None = None ,
                  chars_per_token: int = 4,
-                 max_tokens: int = 4096) -> None:
+                 max_tokens: int = 4096,
+                 compactor: Compactor | None = None) -> None:
         if not model:
             raise ValueError("model must not be empty")
         if max_tokens < 1:
@@ -77,6 +95,7 @@ class LoopEngine(BaseEngine):
         self._projector = projector or NoProjection()
         self._max_tokens = max_tokens
         self._cpt = chars_per_token
+        self._compactor = compactor
 
     async def _run(self, ctx: TurnContext) -> AsyncGenerator[Event]:
         messages = list(ctx.messages)
@@ -85,6 +104,8 @@ class LoopEngine(BaseEngine):
 
         mark = len(messages)
         pending: int | None = None
+        summary_failed = False  # a failed summary is not tried again in this turn: it would fail the same way
+        forced = False  # after the provider refused a call as too long: once per turn, so it can never loop
 
         for _ in range(ctx.max_steps):
 
@@ -105,6 +126,19 @@ class LoopEngine(BaseEngine):
                 context_edits=self._projector.server_edits,
             )
 
+            if self._compactor is not None and not summary_failed:
+                compacted = _Compacted()
+                async for step_event in self._compact(ctx, request, context_tokens, force=False, result=compacted):
+                    yield step_event
+                if compacted.cancelled:
+                    yield TurnEnded(stop_reason=StopReason.CANCELLED)
+                    return
+                summary_failed = compacted.failed
+                if compacted.messages is not None:
+                    messages = compacted.messages
+                    reported, mark, pending = None, 0, None  # the old size describes the old history
+                    request = request.model_copy(update={"messages": tuple(messages)})
+
             # only telemetry purposes, if we log it, all messages in given turn will be written in log.
             yield ModelCallStarted(request=request)
 
@@ -113,23 +147,44 @@ class LoopEngine(BaseEngine):
             calls: list[ToolCallReady] = [] # calls requested by LLM
             finished: ProviderFinished | None = None # turn of LLM has ended
 
+            too_long: ProviderError | None = None
             stream = cancellable_stream(self._provider.stream(request), ctx.cancel)
-            async with aclosing(stream) as events:
-                async for event in events:
+            try:
+                async with aclosing(stream) as events:
+                    async for event in events:
 
-                    match event:
-                        case Heartbeat(): # only says "the connection is alive", and the loop ignores them.
-                            pass
-                        case TextChunk(text=text) if text:
-                            text_parts.append(text)
-                            yield TextDelta(text=text) # in our system it's called TextDelta
-                        case ToolCallReady():
-                            calls.append(event)
-                        case ProviderRetrying(attempt=n, delay=d):
-                            yield NoticeEmitted(text=f"Model unavailable, retrying in {d:.0f}s (attempt {n})…")
-                        case ProviderFinished(): # loop will be over
-                            finished = event
-                            break
+                        match event:
+                            case Heartbeat(): # only says "the connection is alive", and the loop ignores them.
+                                pass
+                            case TextChunk(text=text) if text:
+                                text_parts.append(text)
+                                yield TextDelta(text=text) # in our system it's called TextDelta
+                            case ToolCallReady():
+                                calls.append(event)
+                            case ProviderRetrying(attempt=n, delay=d):
+                                yield NoticeEmitted(text=f"Model unavailable, retrying in {d:.0f}s (attempt {n})…")
+                            case ProviderFinished(): # loop will be over
+                                finished = event
+                                break
+            except ProviderError as exc:
+                if exc.kind is not ProviderErrorKind.CONTEXT_OVERFLOW or self._compactor is None or forced:
+                    raise
+                too_long = exc
+
+            if too_long is not None:
+                # Our size estimate was too low. Summarize what can go, then send the call again.
+                forced = True
+                compacted = _Compacted()
+                async for step_event in self._compact(ctx, request, context_tokens, force=True, result=compacted):
+                    yield step_event
+                if compacted.cancelled:
+                    yield TurnEnded(stop_reason=StopReason.CANCELLED)
+                    return
+                if compacted.messages is None:
+                    raise too_long
+                messages = compacted.messages
+                reported, mark, pending = None, 0, None
+                continue
 
             if finished is None:
                 if ctx.cancel.is_set():
@@ -205,6 +260,29 @@ class LoopEngine(BaseEngine):
                     yield ToolCallEnded(call=ready.call, result=result)
 
         yield TurnEnded(stop_reason=StopReason.MAX_STEPS)
+
+    async def _compact(
+        self, ctx: TurnContext, request: ModelRequest, context_tokens: int | None, *, force: bool, result: _Compacted,
+    ) -> AsyncGenerator[Event]:
+        """Summarize the older messages of ``request`` if that is worth it. Fills ``result``."""
+        assert self._compactor is not None
+        remove = self._compactor.plan(request.messages, context_tokens=context_tokens, force=force)
+        if not remove:
+            return
+        yield NoticeEmitted(text="Summarizing the older messages to make room…")
+        try:
+            compaction = await wait_or_cancel(
+                self._compactor.compact(request, remove=remove, context_tokens=context_tokens), ctx.cancel,
+            )
+        except (CompactionError, ProviderError) as exc:
+            yield NoticeEmitted(level="warning", text=f"Could not summarize the older messages: {exc}")
+            result.failed = True
+            return
+        if compaction is CANCELLED:
+            result.cancelled = True
+            return
+        result.messages = list(compaction.apply(request.messages))
+        yield HistoryCompacted(compaction=compaction)
 
     def _usage(self, finished: ProviderFinished) -> UsageReported:
         usage = finished.usage

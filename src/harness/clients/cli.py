@@ -6,6 +6,7 @@ from harness.core import (
     EngineFailed,
     Event,
     HarnessError,
+    HistoryCompacted,
     NoticeEmitted,
     StopReason,
     TextDelta,
@@ -92,6 +93,9 @@ class Repl:
             case ToolCallEnded(call=call, result=result) if result.is_error:
                 self._end_line()
                 self._write(f"[{call.name} failed: {result.content[:200]!r}]\n")
+            case HistoryCompacted(compaction=c):
+                self._end_line()
+                self._write(f"[summarized {c.removed} older messages]\n")
 
             case _:
                 pass  # TurnStarted, tool events, usage: not shown in this simple client

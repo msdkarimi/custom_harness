@@ -7,12 +7,15 @@ from langfuse import Langfuse, is_langfuse_span
 from harness.context import (
     AgeProjector,
     AgePruner,
+    CompactionLimits,
     HysteresisPruner,
     ServerToolUseClearing,
+    SummaryCompactor,
     ToolUseClearProjector,
 )
 from harness.core import (
     Approver,
+    Compactor,
     Engine,
     EventSink,
     HarnessError,
@@ -49,6 +52,7 @@ from harness.tools import (
     EditFileLimits,
     FileVersions,
     GrepLimits,
+    PluginContext,
     ReadFileLimits,
     Workspace,
     edit_file_tool,
@@ -56,7 +60,6 @@ from harness.tools import (
     grep_tool,
     list_dir_tool,
     load_plugin_tools,
-    PluginContext,
     read_file_tool,
 )
 
@@ -157,18 +160,35 @@ def build_engine(settings:Settings, projector: RequestProjector|None=None)->Engi
         case "loop":
             if not settings.model:
                 raise HarnessError("HARNESS_MODEL is required for engine 'loop'")
+            provider = build_provider(settings)
             return LoopEngine(
-                build_provider(settings),
+                provider,
                 model=settings.model,
                 projector=projector,
                 chars_per_token=settings.chars_per_token,
                 max_tokens=settings.max_tokens,
+                compactor=build_compactor(settings, provider),
             )
 
         case "langgraph":
             raise HarnessError(f"engine {settings.engine!r} is not implemented yet")
         case _:
             raise HarnessError(f"engine {settings.engine!r} is not implemented")
+
+def build_compactor(s: Settings, provider: ModelProvider) -> Compactor | None:
+    """The summary uses the same provider and model as the turn, so the provider's cache covers most of it."""
+    if not s.compaction_enabled:
+        return None
+    limits = CompactionLimits(
+        window_tokens=s.prune_ctx_win_tokens,
+        trigger_ratio=s.compaction_trigger_ratio,
+        keep_tokens=s.compaction_keep_tokens,
+        max_tokens=s.compaction_max_tokens,
+        min_summary_chars=s.compaction_min_summary_chars,
+        max_attempts=s.compaction_max_attempts,
+        chars_per_token=s.chars_per_token,
+    )
+    return SummaryCompactor(provider, limits, prompt=load_base_prompt(s.compaction_prompt_file))
 
 def build_provider(s:Settings)->ModelProvider:
 

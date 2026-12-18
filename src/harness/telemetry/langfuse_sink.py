@@ -14,6 +14,7 @@ from harness.core import (
     EngineFailed,
     Event,
     EventSink,
+    HistoryCompacted,
     HistoryRewritten,
     Message,
     ModelCallStarted,
@@ -24,6 +25,7 @@ from harness.core import (
     ToolCallEnded,
     ToolCallStarted,
     TurnEnded,
+    Usage,
     UsageReported,
     UserMessageAdded,
 )
@@ -116,6 +118,13 @@ class LangfuseSink:
                     ).end()
             case NoticeEmitted(text=text):
                 turn.agent.create_event(name="notice", level="WARNING", status_message=text)
+            case HistoryCompacted(compaction=c):
+                # The summary is a model call of its own, we record what it cost, never its text.
+                turn.agent.start_observation(
+                    name="compaction",
+                    as_type="generation",
+                    metadata={"removed": c.removed, "tokens_before": c.tokens_before, "duration_ms": c.duration_ms},
+                ).update(usage_details=_usage_of(c.usage)).end()
             case HistoryRewritten():
                 turn.agent.create_event(
                     name="history-rewritten",
@@ -160,6 +169,12 @@ class LangfuseSink:
         system = [{"role": "system", "content": self._text(request.system_prompt)}] if request.system_prompt else []
         return [*system, *(self._message(m) for m in request.messages)]
 
+def _usage_of(u: Usage) -> dict[str, int] | None:
+    return _usage(UsageReported(
+        input_tokens=u.input_tokens,
+        output_tokens=u.output_tokens,
+        cache_read_tokens=u.cache_read_tokens,
+        cache_write_tokens=u.cache_write_tokens))
 
 def _usage(u: UsageReported) -> dict[str, int] | None:
     if not (u.input_tokens or u.output_tokens):

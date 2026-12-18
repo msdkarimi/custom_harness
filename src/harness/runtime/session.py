@@ -11,6 +11,8 @@ from harness.core import (
     Event,
     EventLog,
     EventSink,
+    HarnessError,
+    HistoryCompacted,
     HistoryPruner,
     HistoryRewritten,
     MaxInputCharsError,
@@ -111,7 +113,19 @@ class Session:
 
         return True
 
-
+    async def _save_compacted(self, event: HistoryCompacted) -> int:
+        """Replace the oldest stored messages by the summary. Returns the new history length."""
+        stored = await self._store.load(self._session_id)
+        if len(stored) < event.compaction.removed:
+            raise HarnessError(
+                f"Inconsistent compaction; session {self._session_id}: the store has {len(stored)} messages, "
+                f"but the summary replaces {event.compaction.removed}"
+            )
+        shorter = event.compaction.apply(stored)
+        await self._store.replace(self._session_id, shorter)
+        # Counts only: never log history content.
+        logger.info("Session %s: %d messages summarized, %d left", self._session_id, event.compaction.removed, len(shorter))
+        return len(shorter)
 
     async def _log(self, event: Event) -> None:
         """Records all events(most important thing in life!), a failure here must stop the turn."""
@@ -257,6 +271,14 @@ class Session:
                             pending = event.input_tokens + event.output_tokens
 
                         await self._log(event) # record. this is super set of store
+
+                        if isinstance(event, HistoryCompacted):
+                            # The engine works on the shorter history from now on, so the store must have it too.
+                            history_len = await self._save_compacted(event)
+                            # the old size and index describe the history before the summary, so we erase them.
+                            meta = meta.model_copy(update={"context_tokens": None, "context_mark": 0})
+                            pending = None
+
                         # if event is relevant, and message is stored correctly then we need to increment the mark, and update the session's meta
                         if await self._append_store(event): # store. this is for model, what model sees next time
                             history_len += 1

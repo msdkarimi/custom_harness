@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
+from harness.core.compaction import Compaction
 from harness.core.limits import LimitViolation
 from harness.core.messages import Message, ToolCall
 from harness.core.model import HarnessModel
@@ -94,6 +95,14 @@ class HistoryRewritten(Event):
     orphans_stripped: int = Field(default=0, ge=0)
     tool_results_cleared: int = Field(default=0, ge=0)
 
+class HistoryCompacted(Event):
+    """The older messages were replaced by a summary. Session saves the shorter history.
+
+    Carries the summary, so it is logged like a message and only sent to telemetry as counts.
+    """
+    kind: Literal["history_compacted"] = "history_compacted"
+    compaction: Compaction
+
 class NoticeEmitted(Event):
     """Something the user should see that is not part of the conversation.
     Like refusal
@@ -130,7 +139,8 @@ AnyEvent = Annotated[
     | NoticeEmitted
     | HistoryRewritten
     | ContextEdited
-    | ModelCallStarted,
+    | ModelCallStarted
+    | HistoryCompacted,
     Field(discriminator="kind")
 ]
 

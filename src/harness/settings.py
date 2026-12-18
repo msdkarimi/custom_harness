@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, JsonValue
+from pydantic import Field, JsonValue, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from harness.core import PermissionMode
@@ -143,6 +143,15 @@ class Settings(BaseSettings):
     # so a copy of the project without those files still starts.
     plugins: tuple[str, ...] = ()  # e.g. ["harness.tools.my_private"]
     plugin_options: dict[str, JsonValue] = {}  # handed to every plugin, which checks what it needs
+
+    # --- compaction: summarize the older messages when the context is nearly full ---
+    compaction_enabled: bool = True
+    compaction_trigger_ratio: float = Field(default=0.85, gt=0, lt=1)  # of prune_ctx_win_tokens, the model's window
+    compaction_keep_tokens: int = Field(default=20_000, ge=0)  # the newest messages stay word for word
+    compaction_max_tokens: int = Field(default=16_000, ge=1)  # for the summary, including the model's reasoning
+    compaction_min_summary_chars: int = Field(default=200, ge=1)  # a shorter summary counts as a failure
+    compaction_max_attempts: int = Field(default=3, ge=1)  # when even the summary request is too long
+    compaction_prompt_file: str = "compaction.md"
 
 
     # --- system prompt ---
