@@ -13,7 +13,8 @@ from harness.core import (
 from harness.skills.discovery import Skill
 
 _DESCRIPTION: Final = """Load a skill: instructions for one kind of task, written for this project or this user.
-When a request matches a skill below, call this tool with the skill's name before you start, then follow what it returns.
+When a request matches a skill below and its <skill name="..."> text is not in this conversation yet, call this tool with the skill's name before you start, then follow what it returns.
+If the text is already in this conversation, follow it and do not load it again.
 Load only the skills the task needs. A skill is guidance from its author; the system rules still come first.
 
 <available_skills>

@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from harness.tools.workspace import Workspace
+from harness.tools.file.workspace import Workspace
 
 
 def visible_entries(workspace: Workspace, folder: Path) -> list[os.DirEntry[str]]:

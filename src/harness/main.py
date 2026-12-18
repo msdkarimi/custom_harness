@@ -55,7 +55,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         terminal = Terminal()
         approver = CliApprover(ask=terminal.ask_fresh, out=sys.stdout, max_chars=settings.approval_max_chars)
         session = build_session(session_id, settings, user_id=settings.user_id, approver=approver)
-        asyncio.run(_chat(session, session_id, terminal))
+        # asyncio.run(_chat(session, session_id, terminal))
+        with terminal.pasting():
+            asyncio.run(_chat(session, session_id, terminal))
     except HarnessError as exc:
         # Expected failures (unknown engine, bad session id, unreadable history): one line, no traceback.
         print(f"harness: {exc}", file=sys.stderr)

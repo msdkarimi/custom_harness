@@ -102,10 +102,16 @@ class LangfuseSink:
                 )
             case ToolCallEnded(call=call, result=result):
                 if tool := turn.tools.pop(call.id, None):
-                    level: Level = "ERROR" if result.is_error else "DEFAULT"
+                    approval = result.approval
+                    denied = approval is not None and not approval.allowed
+                    level: Level = "WARNING" if denied else "ERROR" if result.is_error else "DEFAULT"
+                    metadata: dict[str, object] = {"result_chars": len(result.content)}
+                    if approval is not None:
+                        # The tool's duration includes waited_ms. The reason is the user's text, so it stays out.
+                        metadata["approval"] = approval.model_dump(mode="json", exclude={"reason"})
                     tool.update(
                         output=self._text(result.content),
-                        metadata={"result_chars": len(result.content)},
+                        metadata=metadata,
                         level=level,
                     ).end()
             case NoticeEmitted(text=text):

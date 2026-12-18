@@ -27,6 +27,7 @@ class MessageOrigin(StrEnum):
     INTERJECTION = "interjection"
     AGENT_MESSAGE = "agent_message"   # a sub-agent's task from its parent
     AUTO_CONTINUE = "auto_continue"
+    COMPACTION = "compaction"
 
 
 class ProviderBlocks(HarnessModel):

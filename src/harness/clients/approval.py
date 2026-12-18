@@ -41,11 +41,13 @@ class CliApprover:
             self._write("Please answer y, s, p or n.\n")
 
     def _question(self, request: ApprovalRequest) -> str:
-        what = f"every `{request.tool}` call" if request.subject is None else "exactly this"
-        arguments = json.dumps(request.arguments, indent=2, ensure_ascii=False)
+        what = f"every `{request.tool}` call"
+        if request.subject is not None:
+            what += f" with `{_one_line(request.subject)}`"
+        details = request.preview or json.dumps(request.arguments, indent=2, ensure_ascii=False)
         return (
             f"\n--- `{visible(request.tool)}` needs your approval ---\n"
-            f"{self._shorten(visible(arguments))}\n"
+            f"{self._shorten(visible(details))}\n"
             "  y  allow once\n"
             f"  s  allow {visible(what)} for this session\n"
             f"  p  allow {visible(what)} always in this project\n"
@@ -64,6 +66,10 @@ class CliApprover:
         self._out.write(text)
         self._out.flush()
 
+def _one_line(text: str, limit: int = 80) -> str:
+    """For the answer list. The full text is already shown above it."""
+    text = text.replace("\n", "\\n")
+    return text if len(text) <= limit else text[:limit] + "..."
 
 def visible(text: str) -> str:
     """Escape what a terminal would act on: the model must not be able to hide or rewrite part of the question."""

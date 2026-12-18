@@ -1,4 +1,5 @@
 import asyncio
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final, TextIO
@@ -12,7 +13,8 @@ from harness.core import (
     ToolSpec,
     define_tool,
 )
-from harness.tools.workspace import Workspace, WorkspaceError
+from harness.tools.file.versions import FileVersions
+from harness.tools.file.workspace import Workspace, WorkspaceError
 
 _DESCRIPTION: Final = """Read a text file from the workspace. Each line is returned as: number, tab, text.
 Returns at most {max_lines} lines. If there are more, the last line says which offset to continue from.
@@ -33,12 +35,12 @@ class ReadFileArgs(HarnessModel):
     limit: int | None = Field(default=None, ge=1, description="Maximum number of lines; omit for the tool's maximum")
 
 
-def read_file_tool(workspace: Workspace, limits: ReadFileLimits) -> ToolSpec:
+def read_file_tool(workspace: Workspace, versions: FileVersions, limits: ReadFileLimits) -> ToolSpec:
 
     async def handler(args: ReadFileArgs, ctx: ToolCallContext) -> ToolResult:
         path = workspace.resolve(args.path)
         # File access blocks, so it runs in a thread; the event loop stays free.
-        return await asyncio.to_thread(_read, path, args, limits)
+        return await asyncio.to_thread(_read, path, args, versions, limits)
 
     return define_tool(
         name="read_file",
@@ -52,7 +54,7 @@ def read_file_tool(workspace: Workspace, limits: ReadFileLimits) -> ToolSpec:
     )
 
 
-def _read(path: Path, args: ReadFileArgs, limits: ReadFileLimits) -> ToolResult:
+def _read(path: Path, args: ReadFileArgs, versions: FileVersions, limits: ReadFileLimits) -> ToolResult:
     if path.is_dir():
         raise WorkspaceError(f"{args.path!r} is a directory, not a file")
     if not path.is_file():
@@ -68,6 +70,7 @@ def _read(path: Path, args: ReadFileArgs, limits: ReadFileLimits) -> ToolResult:
     number = 0
     with path.open(encoding="utf-8", errors="replace") as file:
         for number, line in enumerate(_lines(file, limits.max_line_chars), start=1):
+            versions.remember(path, os.fstat(file.fileno()))  # before reading: a later save must count as a change
             if number < args.offset:
                 continue
             if len(shown) == max_lines or chars >= limits.max_chars:

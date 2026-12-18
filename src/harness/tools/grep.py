@@ -17,7 +17,7 @@ from harness.core import (
     ToolSpec,
     define_tool,
 )
-from harness.tools.workspace import Workspace, WorkspaceError
+from harness.tools.file.workspace import Workspace, WorkspaceError
 
 _DESCRIPTION: Final = """Search file contents in the workspace with a regular expression (ripgrep syntax).
 Returns each file path, then its matching lines as number:text. Use read_file to see the lines around a match.

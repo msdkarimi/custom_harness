@@ -1,7 +1,7 @@
 from enum import StrEnum
-from typing import Protocol
+from typing import Literal, Protocol
 
-from pydantic import JsonValue
+from pydantic import Field, JsonValue
 
 from harness.core.model import HarnessModel
 
@@ -21,6 +21,14 @@ class ApprovalScope(StrEnum):
     SESSION = "session"
     PROJECT = "project"
 
+class ApprovalRecord(HarnessModel):
+    """How a tool call got past the gate, or why it did not. Logged with the result, never sent to the model."""
+
+    allowed: bool
+    source: Literal["user", "session_rule", "project_rule", "mode"]  # who decided
+    scope: ApprovalScope | None = None  # how long the user's "allow" lasts
+    reason: str = ""  # why it was denied
+    waited_ms: int = Field(default=0, ge=0)  # time the call stood still for the user
 
 class ApprovalRequest(HarnessModel):
     """What the user is asked to approve."""
@@ -28,6 +36,7 @@ class ApprovalRequest(HarnessModel):
     tool: str # name of the given tool.
     arguments: dict[str, JsonValue] # input arguments for given tool
     subject: str | None = None  # e.g. the command; None: an answer that is remembered covers the whole tool
+    preview: str | None = None  # what the call will change, e.g. a diff; each client shows it in its own way
 
 
 class Allow(HarnessModel):

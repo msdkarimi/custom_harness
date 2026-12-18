@@ -224,4 +224,4 @@ __marimo__/
 .DS_Store
 .idea/
 
-src/harness/prompts/code
+src/harness/tools/retiv/

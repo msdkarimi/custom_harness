@@ -1,9 +1,18 @@
 import asyncio
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Final
 
 if sys.platform != "win32":
     import termios
+
+# Bracketed paste: the terminal marks the start and the end of pasted text, so its line breaks do not send it.
+_PASTE_ON: Final = "\x1b[?2004h"
+_PASTE_OFF: Final = "\x1b[?2004l"
+_PASTE_START: Final = "\x1b[200~"
+_PASTE_END: Final = "\x1b[201~"
+BLOCK: Final = '"""'  # where the terminal cannot mark pastes: a line with only """ starts and ends a message
 
 
 class Terminal:
@@ -18,7 +27,7 @@ class Terminal:
         self._pending: asyncio.Future[str | None] | None = None
 
     async def read_line(self) -> str | None:
-        """The next chat message, or None at the end of input (Ctrl-D)."""
+        """The next chat message, or None at the end of input (Ctrl-D). A message can have several lines."""
         return await self._ask("> ")
 
     async def ask_fresh(self, prompt: str) -> str | None:
@@ -26,13 +35,55 @@ class Terminal:
         _drop_typed_ahead()
         return await self._ask(prompt)
 
+    @contextmanager
+    def pasting(self) -> Iterator[None]:
+        """Ask the terminal to mark pasted text while the chat runs, and stop that afterwards."""
+        if sys.platform == "win32" or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            yield
+            return
+        saved = termios.tcgetattr(sys.stdin)
+        quiet = termios.tcgetattr(sys.stdin)
+        quiet[3] &= ~termios.ECHOCTL  # echo the marks as they are, so the terminal hides them instead of showing ^[[200~
+        termios.tcsetattr(sys.stdin, termios.TCSANOW, quiet)
+        print(_PASTE_ON, end="", flush=True)
+        try:
+            yield
+        finally:
+            print(_PASTE_OFF, end="", flush=True)
+            termios.tcsetattr(sys.stdin, termios.TCSANOW, saved)
+
     async def _ask(self, prompt: str) -> str | None:
         print(prompt, end="", flush=True)
         if self._pending is None:
-            self._pending = asyncio.ensure_future(asyncio.to_thread(self._read_or_none))
+            self._pending = asyncio.ensure_future(asyncio.to_thread(self._read_message))
         line = await asyncio.shield(self._pending)  # shield: cancelling the question keeps the read thread alive for next usage.
         self._pending = None
         return line
+
+    def _read_message(self) -> str | None:
+        """One line, or several: a paste, or a block between two lines of \"\"\"."""
+        first = self._read_or_none()
+        if first is None:
+            return None
+        if _PASTE_START in first:
+            lines = self._read_until(first, lambda line: _PASTE_END in line)
+            return "\n".join(lines).replace(_PASTE_START, "").replace(_PASTE_END, "")
+        if first.strip() == BLOCK:
+            lines = self._read_until(None, lambda line: line.strip() == BLOCK)
+            if lines and lines[-1].strip() == BLOCK:
+                lines.pop()  # the closing """, if the input did not end before it
+            return "\n".join(lines)
+        return first
+
+    def _read_until(self, first: str | None, is_last: Callable[[str], bool]) -> list[str]:
+        """Read lines until ``is_last`` says so, or until the input ends. Includes the last line."""
+        lines = [] if first is None else [first]
+        while not lines or not is_last(lines[-1]):
+            line = self._read_or_none()
+            if line is None:  # Ctrl-D in the middle: keep what was entered
+                break
+            lines.append(line)
+        return lines
 
     def _read_or_none(self) -> str | None:
         try:

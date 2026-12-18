@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, JsonValue
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from harness.core import PermissionMode
@@ -97,7 +97,9 @@ class Settings(BaseSettings):
     langfuse_capture_content: bool = False  # True sends prompts, answers and tool results to Langfuse
 
     # --- for workspace ---
-    workspace_dir: Path = Path()  # the folder you start the harness in
+    # workspace_dir: Path = Path()  # the folder you start the harness in
+    # workspace_dir: Path = Path("~/revit-agent")  # the folder you start the harness in
+    workspace_dir: Path = Path("~/revit-agent-test")  # the folder you start the harness in
     blocked_files: tuple[str, ...] = ()
     skipped_names: tuple[str, ...] = (
         ".git", ".idea", ".venv", "venv", "node_modules", "__pycache__", ".DS_Store",
@@ -106,12 +108,16 @@ class Settings(BaseSettings):
 
     # --- approvals ---
     permission_mode: PermissionMode = PermissionMode.DEFAULT  # read_only, default or accept_edits
-    always_ask_tools: tuple[str, ...] = ("read_file", )  # tools that ask even if they only read, e.g. ["read_file"]
+    always_ask_tools: tuple[str, ...] = ()  # tools that ask even if they only read, e.g. ["read_file"]
     permissions_dir: Path = Path.home() / "harness" / "permissions"  # "always allow" answers, one file per workspace
     approval_max_chars: int = Field(default=4_000, ge=200)  # of a call's arguments shown in the question
 
     # --- tools ---
     tool_max_output_chars: int = Field(default=40_000, ge=1)  # about 10k tokens
+
+    # --- edit_file ---
+    edit_file_max_bytes: int = Field(default=1_000_000, ge=1)  # a larger file is refused
+    edit_file_diff_context_lines: int = Field(default=3, ge=0)  # unchanged lines around the change, in the question
 
     # --- read_file ---
     read_file_max_lines: int = Field(default=1_000, ge=1)
@@ -132,6 +138,11 @@ class Settings(BaseSettings):
     grep_install_timeout_secs: float = Field(default=30.0, gt=0)
     vendor_dir: Path = Path.home() / "harness" / "vendor" # in case of downloading the official release
 
+    # --- plugins ---
+    # Modules that add tools, e.g. a private folder that git ignores. Set them in .env, never as a default here,
+    # so a copy of the project without those files still starts.
+    plugins: tuple[str, ...] = ()  # e.g. ["harness.tools.my_private"]
+    plugin_options: dict[str, JsonValue] = {}  # handed to every plugin, which checks what it needs
 
 
     # --- system prompt ---

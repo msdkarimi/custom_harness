@@ -2,6 +2,7 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
+from harness.core.approval import ApprovalRecord
 from harness.core.errors import HarnessError
 from harness.core.messages import Message, Role, ToolCall
 from harness.core.model import HarnessModel
@@ -18,6 +19,7 @@ class ToolResult(HarnessModel):
     """Result of a tool call."""
     content: str
     is_error:bool = False
+    approval: ApprovalRecord | None = None  # None: the tool needed no approval
 
 class ToolCallContext(HarnessModel):
     """Context of a given tool call.
@@ -33,6 +35,8 @@ type ToolHandler = Callable[
 
 # The one argument an approval is about, e.g. the command or the path. Raises InvalidToolArguments.
 type ToolSubject = Callable[[dict[str, JsonValue]], str | None]
+# What the call will change, for the approval question. Raises when the call cannot work, so nobody is asked about it.
+type ToolPreview = Callable[[dict[str, JsonValue]], Awaitable[str]]
 
 
 class ToolSchema(HarnessModel):
@@ -53,6 +57,7 @@ class ToolSpec(HarnessModel):
     needs_approval: bool = False  # ask even if the tool is read-only or only edits files
     edits_files: bool = False  # its only side effect is changing files in the workspace
     subject: ToolSubject | None = Field(default=None, exclude=True)
+    preview: ToolPreview | None = Field(default=None, exclude=True)
     max_output_chars: int = Field(default=DEFAULT_MAX_OUTPUT_CHARS, ge=1)
 
 def define_tool[A: BaseModel](
@@ -66,6 +71,7 @@ def define_tool[A: BaseModel](
     needs_approval: bool = False,
     edits_files: bool = False,
     subject: Callable[[A], str] | None = None,
+    preview: Callable[[A], Awaitable[str]] | None = None,
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
 ) -> ToolSpec:
     """Build a tool from a pydantic model: one class gives the schema, the validation and the types."""
@@ -87,6 +93,11 @@ def define_tool[A: BaseModel](
         parsed = parse(raw)  # also without a subject: the user is never asked about a broken call
         return subject(parsed) if subject is not None else None
 
+    preview_of: ToolPreview | None = None
+    if preview is not None:
+        async def preview_of(raw: dict[str, JsonValue]) -> str:
+            return await preview(parse(raw))
+
     return ToolSpec(
         name=name,
         description=description,
@@ -97,6 +108,7 @@ def define_tool[A: BaseModel](
         needs_approval=needs_approval,
         edits_files=edits_files,
         subject=subject_of,
+        preview=preview_of,
         max_output_chars=max_output_chars,
     )
 
@@ -121,6 +133,14 @@ def _cap(result: ToolResult, limit: int) -> ToolResult:
     return result.model_copy(update={"content": text[:head] + marker + text[len(text) - tail:]})
 
 
+async def run_handler(tool: ToolSpec, arguments: dict[str, JsonValue], ctx: ToolCallContext) -> ToolResult:
+    """Failures become error results, so the model can react to them."""
+    try:
+        return await tool.handler(arguments, ctx)
+    except HarnessError as exc:  # expected, e.g. a refused path: the message is written for the model
+        return ToolResult(content=str(exc), is_error=True)
+    except Exception as exc:  # noqa: BLE001 - a broken tool must not end the turn
+        return ToolResult(content=f"{type(exc).__name__}: {exc}", is_error=True)
 
 async def invoke_tool(
     tools: Iterable[ToolSpec],
@@ -129,18 +149,13 @@ async def invoke_tool(
     session_id: str,
     turn_id: str,
 ) -> ToolResult:
-    """Run one tool call. Failures become error results, so the model can react to them."""
+    """Run one tool call and cap its output."""
     tool = next((t for t in tools if t.name == call.name), None)
     if tool is None:
         return ToolResult(content=f"Unknown tool: {call.name!r}", is_error=True)
 
     ctx = ToolCallContext(session_id=session_id, turn_id=turn_id, call_id=call.id)
-    try:
-        result = await tool.handler(call.arguments, ctx)
-    except HarnessError as exc:  # expected, e.g. a refused path: the message is written for the model
-        result = ToolResult(content=str(exc), is_error=True)
-    except Exception as exc:  # noqa: BLE001 - a broken tool must not end the turn
-        result = ToolResult(content=f"{type(exc).__name__}: {exc}", is_error=True)
+    result = await run_handler(tool, call.arguments, ctx)
     return _cap(result, tool.max_output_chars)
 
 

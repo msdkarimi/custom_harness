@@ -14,7 +14,7 @@ from harness.core import (
     define_tool,
 )
 from harness.tools.entries import visible_entries
-from harness.tools.workspace import Workspace, WorkspaceError
+from harness.tools.file.workspace import Workspace, WorkspaceError
 
 _DESCRIPTION: Final = """List a folder in the workspace as a tree. Folder names end with /.
 Shows at most {max_entries} entries. A folder marked [N entries] was not opened: list it by its path to see inside.

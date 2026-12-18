@@ -46,12 +46,17 @@ from harness.settings import Settings
 from harness.skills import Skill, SkillRoot, discover_skills, skill_tool
 from harness.telemetry import LangfuseSink
 from harness.tools import (
+    EditFileLimits,
+    FileVersions,
     GrepLimits,
     ReadFileLimits,
     Workspace,
+    edit_file_tool,
     find_ripgrep,
     grep_tool,
     list_dir_tool,
+    load_plugin_tools,
+    PluginContext,
     read_file_tool,
 )
 
@@ -207,10 +212,20 @@ def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
         max_line_chars=s.read_file_max_line_chars,
         max_chars=s.read_file_max_chars,
     )
-    tools =  [
+    edit_limits = EditFileLimits(
+        max_bytes=s.edit_file_max_bytes,
+        diff_context_lines=s.edit_file_diff_context_lines,
+    )
+    versions = FileVersions()  # shared: edit_file refuses a file that changed since read_file saw it
+
+    tools = [
         list_dir_tool(workspace, max_entries=s.list_dir_max_entries),
-        read_file_tool(workspace, limits),
+        read_file_tool(workspace, versions, limits),
+        edit_file_tool(workspace, versions, edit_limits),
     ]
+
+
+    tools += load_plugin_tools(s.plugins, PluginContext(workspace, versions, s.plugin_options))
 
     rg = find_ripgrep(
         s.grep_command,
@@ -235,7 +250,6 @@ def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
         tools.append(skill_tool(skills, max_chars=s.skill_max_chars))
 
     return tuple(tools)
-
 
 def build_skills(s: Settings) -> list[Skill]:
     """Found once per session: skills added later appear in the next session."""

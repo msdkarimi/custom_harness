@@ -1,8 +1,10 @@
 from pathlib import Path
+from typing import Final
 
 from harness.core import HarnessError
 from harness.tools.secret_files import is_secret
 
+_NEVER_WRITE: Final = frozenset({".git"})
 
 class WorkspaceError(HarnessError):
     """A path the tools may not use. The message is shown to the model."""
@@ -59,3 +61,11 @@ class Workspace:
     def display(self, path: Path) -> str:
         """The short path shown to the model, e.g. ``src/harness/main.py``."""
         return path.relative_to(self._root).as_posix()
+
+
+    def resolve_for_write(self, raw: str) -> Path:
+        """Like resolve(), for tools that change files."""
+        path = self.resolve(raw)
+        if any(part.lower() in _NEVER_WRITE for part in path.relative_to(self._root).parts):
+            raise WorkspaceError(f"{raw!r} belongs to git and must not be edited")
+        return path

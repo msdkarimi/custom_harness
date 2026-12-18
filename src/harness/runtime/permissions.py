@@ -1,11 +1,13 @@
 import asyncio
 import logging
+import time
 from collections.abc import Iterable
 
 from pydantic import JsonValue
 
 from harness.core import (
     AllowRule,
+    ApprovalRecord,
     ApprovalRequest,
     ApprovalScope,
     Approver,
@@ -15,6 +17,7 @@ from harness.core import (
     ToolCallContext,
     ToolResult,
     ToolSpec,
+    run_handler,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,34 +33,43 @@ class PermissionGate:
         self._session_rules: list[AllowRule] = []
         self._asking = asyncio.Lock()  # tools can run in parallel; the user answers one question at a time
 
-    async def check(self, tool: ToolSpec, arguments: dict[str, JsonValue]) -> Deny | None:
-        """None means: run it. The order of the checks matters: a refusal comes before any permission."""
+
+    async def check(self, tool: ToolSpec, arguments: dict[str, JsonValue]) -> ApprovalRecord | None:
+        """The decision, or None when the tool needs no approval. A refusal comes before any permission."""
         if self._mode is PermissionMode.READ_ONLY and not tool.read_only:
-            return Deny(reason="the session is in read-only mode")
+            return ApprovalRecord(allowed=False, source="mode", reason="the session is in read-only mode")
 
         subject = tool.subject(arguments) if tool.subject is not None else None  # raises if the arguments are invalid
         if not tool.needs_approval:
             if tool.read_only:
                 return None
             if tool.edits_files and self._mode is PermissionMode.ACCEPT_EDITS:
-                return None
+                return ApprovalRecord(allowed=True, source="mode")
 
         request = ApprovalRequest(tool=tool.name, arguments=arguments, subject=subject)
+        started = time.monotonic()  # before the lock: waiting behind another question counts too
         async with self._asking:
-            # Inside the lock: the answer to the previous question may already cover this call.
-            if await self._is_remembered(request):
-                return None
-            decision = await self._approver.ask(request)
-            if isinstance(decision, Deny):
-                logger.info("approval: %s denied", tool.name)  # never the arguments: they may be private
-                return decision
-            logger.info("approval: %s allowed (%s)", tool.name, decision.scope)
-            await self._remember(request, decision.scope)
-            return None
+            record = await self._decide(tool, request)
+        record = record.model_copy(update={"waited_ms": round((time.monotonic() - started) * 1000)})
+        # Never the arguments or the reason: they may be private.
+        logger.info("approval: %s allowed=%s source=%s", tool.name, record.allowed, record.source)
+        return record
 
-    async def _is_remembered(self, request: ApprovalRequest) -> bool:
-        rules = (*self._session_rules, *await self._store.load())
-        return any(rule.covers(request) for rule in rules)
+    async def _decide(self, tool: ToolSpec, request: ApprovalRequest) -> ApprovalRecord:
+        # Runs inside the lock: the answer to the previous question may already cover this call.
+        if any(rule.covers(request) for rule in self._session_rules):
+            return ApprovalRecord(allowed=True, source="session_rule")
+        if any(rule.covers(request) for rule in await self._store.load()):
+            return ApprovalRecord(allowed=True, source="project_rule")
+
+        if tool.preview is not None:
+            request = request.model_copy(update={"preview": await tool.preview(request.arguments)})
+
+        decision = await self._approver.ask(request)
+        if isinstance(decision, Deny):
+            return ApprovalRecord(allowed=False, source="user", reason=decision.reason)
+        await self._remember(request, decision.scope)
+        return ApprovalRecord(allowed=True, source="user", scope=decision.scope)
 
     async def _remember(self, request: ApprovalRequest, scope: ApprovalScope) -> None:
         rule = AllowRule(tool=request.tool, subject=request.subject)
@@ -77,10 +89,11 @@ def guard_tools(tools: Iterable[ToolSpec], gate: PermissionGate) -> tuple[ToolSp
 
 def _guard(tool: ToolSpec, gate: PermissionGate) -> ToolSpec:
     async def guarded(arguments: dict[str, JsonValue], ctx: ToolCallContext) -> ToolResult:
-        denied = await gate.check(tool, arguments)
-        if denied is not None:
-            return ToolResult(content=_denied_text(tool.name, denied.reason), is_error=True)
-        return await tool.handler(arguments, ctx)
+        record = await gate.check(tool, arguments)
+        if record is not None and not record.allowed:
+            return ToolResult(content=_denied_text(tool.name, record.reason), is_error=True, approval=record)
+        result = await run_handler(tool, arguments, ctx)  # a tool that crashes keeps its record too
+        return result.model_copy(update={"approval": record})
 
     return tool.model_copy(update={"handler": guarded})
 

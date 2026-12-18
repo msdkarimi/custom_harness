@@ -2,6 +2,7 @@ from harness.core.approval import (
     Allow,
     AllowRule,
     ApprovalDecision,
+    ApprovalRecord,
     ApprovalRequest,
     ApprovalScope,
     Approver,
@@ -9,6 +10,7 @@ from harness.core.approval import (
     PermissionMode,
     RuleStore,
 )
+from harness.core.compaction import Compaction, CompactionError, Compactor
 from harness.core.engine import Engine, TurnContext
 from harness.core.errors import (
     EmptyResponseError,
@@ -93,6 +95,7 @@ from harness.core.tools import (
     ToolSpec,
     define_tool,
     invoke_tool,
+    run_handler,
     tool_result_message,
 )
 
@@ -105,10 +108,14 @@ __all__ = [
     "AnyEvent",
     "AppliedEdit",
     "ApprovalDecision",
+    "ApprovalRecord",
     "ApprovalRequest",
     "ApprovalScope",
     "Approver",
     "AssistantMessageCompleted",
+    "Compaction",
+    "CompactionError",
+    "Compactor",
     "ContextEdited",
     "ConversationStore",
     "Deny",
@@ -181,6 +188,7 @@ __all__ = [
     "parse_tool_arguments",
     "project_for_request",
     "prune_retained",
+    "run_handler",
     "tool_call_ready",
     "tool_result_message",
     "tool_schemas",
