@@ -16,6 +16,7 @@ from harness.core import (
     EventSink,
     HistoryCompacted,
     HistoryRewritten,
+    LimitExceeded,
     Message,
     ModelCallStarted,
     ModelRequest,
@@ -116,6 +117,11 @@ class LangfuseSink:
                         metadata=metadata,
                         level=level,
                     ).end()
+            case LimitExceeded(violation=violation):
+                turn.agent.create_event(
+                    name="limit", level="ERROR" if violation.severity == "stop" else "WARNING",
+                    status_message=violation.message,
+                )
             case NoticeEmitted(text=text):
                 turn.agent.create_event(name="notice", level="WARNING", status_message=text)
             case HistoryCompacted(compaction=c):

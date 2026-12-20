@@ -4,6 +4,7 @@ from typing import Protocol
 from pydantic import Field
 
 from harness.core.events import Event
+from harness.core.limits import SessionUsage
 from harness.core.messages import Message
 from harness.core.model import HarnessModel
 
@@ -15,6 +16,8 @@ class SessionMeta(HarnessModel):
     system_prompt: str | None = None  # frozen at the first turn
     context_tokens: int | None = Field(default=None, ge=0)  # last reported prompt size
     context_mark: int = Field(default=0, ge=0)  # history length when it was reported
+    usage: SessionUsage | None = None  # what the session used so far; None before its first turn
+    limits_warned: tuple[str, ...] = ()  # limits that already gave their warning
 
 
 class ConversationStore(Protocol):

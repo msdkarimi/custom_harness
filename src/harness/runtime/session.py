@@ -3,6 +3,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
+from datetime import UTC, datetime
 
 from harness.core import (
     AssistantMessageCompleted,
@@ -15,27 +16,37 @@ from harness.core import (
     HistoryCompacted,
     HistoryPruner,
     HistoryRewritten,
+    LimitExceeded,
+    LimitViolation,
     MaxInputCharsError,
     Message,
     NoPruner,
     Role,
+    SessionLimit,
     SessionMeta,
     SessionMetaStore,
     SessionOwnershipError,
+    SessionUsage,
+    StopReason,
     ToolCallEnded,
     ToolSpec,
     TurnContext,
+    TurnEnded,
     UsageReported,
     UserMessageAdded,
     estimate_context_tokens,
     tool_result_message,
 )
+from harness.runtime.limits import Prices, check, count
 from harness.runtime.repair import repair_tool_history
 
 logger = logging.getLogger(__name__)
 
 def _default_turn_id()->str:
     return str(uuid.uuid4())
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 class Session:
     def __init__(
@@ -55,6 +66,9 @@ class Session:
         chars_per_token: int = 4,
         event_log: EventLog | None = None,
         meta_store: SessionMetaStore | None = None,
+        limits: Sequence[SessionLimit] = (),
+        prices: Prices | None = None,
+        clock: Callable[[], datetime] = _now,
     ) -> None:
 
         self._pruner = pruner or NoPruner()
@@ -72,7 +86,6 @@ class Session:
         self._system_prompt = system_prompt
         self._max_steps = max_steps
         self._new_turn_id = new_turn_id
-
         self._lock = asyncio.Lock()
         self._cancel: asyncio.Event | None = None
 
@@ -83,6 +96,9 @@ class Session:
         self._event_log = event_log
         self._meta_store = meta_store
         self._meta = SessionMeta()
+        self._limits = tuple(limits)
+        self._prices = prices
+        self._clock = clock
 
 
     async def _load_meta(self) -> SessionMeta:
@@ -179,6 +195,21 @@ class Session:
                 meta = await self._load_meta()
 
                 turn_id = self._new_turn_id()
+
+                # handling limitations
+                usage = meta.usage or SessionUsage(started_at=self._clock())
+                stop, _ = check(self._limits, usage, self._clock(), meta.limits_warned)
+                if stop is not None:
+                    # Nothing is stored and the model is not called: the next turn would only spend more.
+                    for refused in (LimitExceeded(violation=stop), TurnEnded(stop_reason=StopReason.LIMIT)):
+                        refused = self._stamp(refused, turn_id)
+                        await self._log(refused)
+                        await self._emit(refused)
+                        yield refused
+                    return
+                usage = usage.model_copy(update={"turns": usage.turns + 1})
+                meta = meta.model_copy(update={"usage": usage})
+
                 user_message = Message(role=Role.USER, content=text)
                 user_msg_added = UserMessageAdded(
                     user_id=self._user_id,
@@ -264,6 +295,8 @@ class Session:
                 history_len = len(messages)
                 pending: int | None = None
 
+                stopped_by: LimitViolation | None = None  # the limit that ended this turn
+
                 # since the yield suspends the lock in submit aclose of caller can free the lock.
                 async with aclosing(self._engine.run_turn(ctx)) as events:
                     async for event in events:
@@ -288,8 +321,38 @@ class Session:
                                     "context_tokens": pending,
                                 })
                                 pending = None
+
+                        # await self._emit(event) # notify. this is for monitoring/telemetry
+                        # yield event # this is for caller
+
+                        if isinstance(event, TurnEnded) and stopped_by is not None:
+                            event = event.model_copy(update={"stop_reason": StopReason.LIMIT})
+
                         await self._emit(event) # notify. this is for monitoring/telemetry
                         yield event # this is for caller
+
+                        # when turn is going to be over, we also check it limits.
+                        counted = count(usage, event, self._prices)
+                        if counted is not None:
+                            usage = counted
+                            meta = meta.model_copy(update={"usage": usage})
+                            stop, warnings = check(self._limits, usage, self._clock(), meta.limits_warned)
+                            notices = list(warnings)
+                            if stop is not None and stopped_by is None:  # say it once, then stop
+                                stopped_by = stop
+                                notices.append(stop)
+                                cancel.set()  # the engine ends the turn after this event; kind of graceful termination
+                            for violation in notices:
+                                notice = self._stamp(LimitExceeded(violation=violation), turn_id)
+                                await self._log(notice) # record it
+                                await self._emit(notice) # send to telemetry
+                                yield notice # deliver to caller.
+                            if warnings:
+                                # update warnings of metadata
+                                warned = (*meta.limits_warned, *(w.limit for w in warnings))
+                                meta = meta.model_copy(update={"limits_warned": warned})
+
+
                 completed = True
 
             finally:
@@ -303,6 +366,10 @@ class Session:
                         except Exception:
                             logger.warning("Could not save meta for session %s", self._session_id, exc_info=True)
 
+
+    def _stamp[E: Event](self, event: E, turn_id: str) -> E:
+        """Session-level events carry the ids but no seq, like UserMessageAdded."""
+        return event.model_copy(update={"session_id": self._session_id, "user_id": self._user_id, "turn_id": turn_id})
 
     def cancel(self) -> None:
         """Ask the running turn to stop; it ends with CANCELLED. No-op when idle."""

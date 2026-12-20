@@ -69,8 +69,8 @@ def _read(path: Path, args: ReadFileArgs, versions: FileVersions, limits: ReadFi
     chars = 0
     number = 0
     with path.open(encoding="utf-8", errors="replace") as file:
+        versions.remember(path, os.fstat(file.fileno()))  # before reading: a later save must count as a change
         for number, line in enumerate(_lines(file, limits.max_line_chars), start=1):
-            versions.remember(path, os.fstat(file.fileno()))  # before reading: a later save must count as a change
             if number < args.offset:
                 continue
             if len(shown) == max_lines or chars >= limits.max_chars:

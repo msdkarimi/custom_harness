@@ -25,10 +25,12 @@ from harness.core import (
     NoPruner,
     PruningPolicy,
     RequestProjector,
+    SessionLimit,
     ToolSpec,
     ToolUseClearing,
 )
 from harness.engines import EchoEngine, LoopEngine
+from harness.models import ModelCatalog, load_catalog
 from harness.prompts import find_project_files, load_base_prompt, render_system_prompt
 from harness.providers import (
     IdleTimeoutProvider,
@@ -37,7 +39,13 @@ from harness.providers import (
     RetryingProvider,
     RetryPolicy,
 )
-from harness.runtime import PermissionGate, Session, guard_tools
+from harness.runtime import (
+    PermissionGate,
+    Prices,
+    Session,
+    guard_tools,
+    standard_limits,
+)
 from harness.sessions import (
     JsonlConversationStore,
     JsonlEventLog,
@@ -55,12 +63,14 @@ from harness.tools import (
     PluginContext,
     ReadFileLimits,
     Workspace,
+    WriteFileLimits,
     edit_file_tool,
     find_ripgrep,
     grep_tool,
     list_dir_tool,
     load_plugin_tools,
     read_file_tool,
+    write_file_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -236,12 +246,19 @@ def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
         max_bytes=s.edit_file_max_bytes,
         diff_context_lines=s.edit_file_diff_context_lines,
     )
+
+    write_limits = WriteFileLimits(
+        max_bytes=s.write_file_max_bytes,
+        diff_context_lines=s.write_file_diff_context_lines,
+    )
+
     versions = FileVersions()  # shared: edit_file refuses a file that changed since read_file saw it
 
     tools = [
         list_dir_tool(workspace, max_entries=s.list_dir_max_entries),
         read_file_tool(workspace, versions, limits),
         edit_file_tool(workspace, versions, edit_limits),
+        write_file_tool(workspace, versions, write_limits),
     ]
 
 
@@ -313,8 +330,51 @@ def build_guarded_tools(s: Settings, approver: Approver) -> tuple[ToolSpec, ...]
     store = JsonRuleStore(s.permissions_dir.expanduser(), workspace=workspace)
     return guard_tools(tools, PermissionGate(s.permission_mode, approver=approver, store=store))
 
+def build_prices(s: Settings) -> Prices | None:
+    if s.price_input_per_mtok is None and s.price_output_per_mtok is None:
+        return None
+    if s.price_input_per_mtok is None or s.price_output_per_mtok is None:
+        raise HarnessError("set both HARNESS_PRICE_INPUT_PER_MTOK and HARNESS_PRICE_OUTPUT_PER_MTOK, or neither")
+    return Prices(input=s.price_input_per_mtok, output=s.price_output_per_mtok, cache_read=s.price_cache_read_per_mtok)
+
+
+def build_limits(s: Settings) -> list[SessionLimit]:
+    if s.limit_max_cost_usd is not None and build_prices(s) is None:
+        raise HarnessError("HARNESS_LIMIT_MAX_COST_USD needs HARNESS_PRICE_INPUT_PER_MTOK and HARNESS_PRICE_OUTPUT_PER_MTOK")
+    return standard_limits(
+        turns=s.limit_max_turns,
+        tool_calls=s.limit_max_tool_calls,
+        tokens=s.limit_max_tokens,
+        cost_usd=s.limit_max_cost_usd,
+        minutes=s.limit_max_minutes,
+        warn_ratio=s.limit_warn_ratio,
+    )
+
+def with_model_info(s: Settings, catalog: ModelCatalog) -> Settings:
+    """Fill in what the model list knows. A value set in the settings or in .env always wins."""
+    info = catalog.get(s.model) if s.model else None
+    if info is None:
+        if s.model and s.engine == "loop":
+            logger.warning("model %r is not in %s; the window, output and prices come from the settings",
+                           s.model, catalog.source)
+        return s
+    update: dict[str, object] = {"max_tokens": min(s.max_tokens, info.max_output_tokens)}
+    if "prune_ctx_win_tokens" not in s.model_fields_set:
+        update["prune_ctx_win_tokens"] = info.context_window
+    prices_set = {"price_input_per_mtok", "price_output_per_mtok"} & s.model_fields_set
+    if info.price_input is not None and not prices_set:
+        update |= {
+            "price_input_per_mtok": info.price_input,
+            "price_output_per_mtok": info.price_output,
+            "price_cache_read_per_mtok": info.price_cache_read,
+        }
+    logger.info("model %s: window %s tokens, output %s tokens", s.model,
+                update.get("prune_ctx_win_tokens", s.prune_ctx_win_tokens), update["max_tokens"])
+    return s.model_copy(update=update)
 
 def build_session(session_id: str, settings: Settings, *, user_id: str, approver: Approver) -> Session:
+
+    settings = with_model_info(settings, load_catalog(settings.models_file))
 
     store = JsonlConversationStore(
         settings.sessions_dir,
@@ -347,4 +407,6 @@ def build_session(session_id: str, settings: Settings, *, user_id: str, approver
         tools=build_guarded_tools(settings, approver=approver),
         chars_per_token=settings.chars_per_token,
         system_prompt=build_system_prompt(settings),
+        limits=build_limits(settings),
+        prices=build_prices(settings),
     )

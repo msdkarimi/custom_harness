@@ -19,6 +19,9 @@ class Settings(BaseSettings):
 
     engine: Literal["fake", "loop", "langgraph", "echo"] = "loop"
     model: str | None = None
+    # Context window, output limit and prices per model. A value you set here or in .env wins over the list.
+    models_file: Path = Path.home() / "harness" / "models.toml"
+
     api_key: SecretStr | None = None
 
     user_id: str = Field(default="local", pattern=r"^[A-Za-z0-9_-]{1,200}$")
@@ -36,6 +39,18 @@ class Settings(BaseSettings):
     max_steps: int = Field(default=50, ge=1)
     max_input_chars: int | None = Field(default=100_000, ge=1)
 
+    #--- session limits: None means no limit; each warns once at limit_warn_ratio, then stops the session ---
+    limit_max_turns: int | None = Field(default=None, ge=1)
+    limit_max_tool_calls: int | None = Field(default=None, ge=1)
+    limit_max_tokens: int | None = Field(default=None, ge=1)  # input + output of all model calls, summaries included
+    limit_max_cost_usd: float | None = Field(default=None, gt=0)  # needs price_input_per_mtok and price_output_per_mtok
+    limit_max_minutes: float | None = Field(default=None, gt=0)  # since the session's first turn
+    limit_warn_ratio: float = Field(default=0.8, gt=0, lt=1)
+
+    #--- prices in USD per million tokens, for the session's cost ---
+    price_input_per_mtok: float | None = Field(default=None, ge=0)
+    price_output_per_mtok: float | None = Field(default=None, ge=0)
+    price_cache_read_per_mtok: float | None = Field(default=None, ge=0)  # None: the same as input
 
     #--- store ---
     sessions_dir: Path = Path.home() / "harness" / "sessions"
@@ -114,6 +129,10 @@ class Settings(BaseSettings):
 
     # --- tools ---
     tool_max_output_chars: int = Field(default=40_000, ge=1)  # about 10k tokens
+
+    # --- write_file ---
+    write_file_max_bytes: int = Field(default=1_000_000, ge=1)  # of the new content and of a file it replaces
+    write_file_diff_context_lines: int = Field(default=3, ge=0)  # unchanged lines around each change, in the question
 
     # --- edit_file ---
     edit_file_max_bytes: int = Field(default=1_000_000, ge=1)  # a larger file is refused

@@ -98,7 +98,7 @@ async def test_too_long_input_is_reported_and_repl_continues() -> None:
 async def test_engine_failure_is_shown() -> None:
     output = await run(make_session(FakeEngine([[FakeFailure(message="model down")]])), "hi")
 
-    assert "[error: FakeEngineFailure: model down]" in output
+    assert "[❌error: FakeEngineFailure: model down]" in output
 
 
 async def test_interrupt_during_turn_cancels_it() -> None:

@@ -42,7 +42,7 @@ from harness.core.events import (
     UsageReported,
     UserMessageAdded,
 )
-from harness.core.limits import SessionLimit, SessionUsage, Severity
+from harness.core.limits import LimitViolation, SessionLimit, SessionUsage, Severity
 from harness.core.messages import Message, MessageOrigin, ProviderBlocks, Role, ToolCall
 from harness.core.model import HarnessModel
 from harness.core.projection import (
@@ -135,6 +135,7 @@ __all__ = [
     "HistoryRewritten",
     "InvalidArguments",
     "LimitExceeded",
+    "LimitViolation",
     "MaxInputCharsError",
     "Message",
     "MessageOrigin",

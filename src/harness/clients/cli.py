@@ -7,6 +7,7 @@ from harness.core import (
     Event,
     HarnessError,
     HistoryCompacted,
+    LimitExceeded,
     NoticeEmitted,
     StopReason,
     TextDelta,
@@ -78,24 +79,27 @@ class Repl:
                 self._write(text)
             case EngineFailed(error=error):
                 self._end_line()
-                self._write(f"[error: {error}]\n")
-            case TurnEnded(stop_reason=StopReason.END_TURN | StopReason.ERROR):
-                self._end_line()  # ERROR was already shown by EngineFailed
+                self._write(f"[❌error: {error}]\n")
+            case LimitExceeded(violation=violation):
+                self._end_line()
+                self._write(f"[limit: {violation.message}]\n")
+            case TurnEnded(stop_reason=StopReason.END_TURN | StopReason.ERROR | StopReason.LIMIT):
+                self._end_line()  # ERROR was shown by EngineFailed, LIMIT by LimitExceeded
             case TurnEnded(stop_reason=reason):
                 self._end_line()
-                self._write(f"[{reason}]\n")  # cancelled, max_steps, limit
+                self._write(f"[{reason}]\n")  # cancelled
             case NoticeEmitted(text=text):
                 self._end_line()
                 self._write(f"[{text}]\n")
             case ToolCallStarted(call=call):
                 self._end_line()
-                self._write(f"[{call.name} {str(call.arguments)[:200]}]\n")
+                self._write(f"[🛠️{call.name} {str(call.arguments)[:200]}]\n")
             case ToolCallEnded(call=call, result=result) if result.is_error:
                 self._end_line()
-                self._write(f"[{call.name} failed: {result.content[:200]!r}]\n")
+                self._write(f"[⚠️{call.name} failed: {result.content[:200]!r}]\n")
             case HistoryCompacted(compaction=c):
                 self._end_line()
-                self._write(f"[summarized {c.removed} older messages]\n")
+                self._write(f"[🗜️summarized {c.removed} older messages]\n")
 
             case _:
                 pass  # TurnStarted, tool events, usage: not shown in this simple client
