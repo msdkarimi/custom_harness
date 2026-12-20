@@ -15,6 +15,7 @@ from harness.context import (
 )
 from harness.core import (
     Approver,
+    Asker,
     Compactor,
     Engine,
     EventSink,
@@ -57,19 +58,23 @@ from harness.settings import Settings
 from harness.skills import Skill, SkillRoot, discover_skills, skill_tool
 from harness.telemetry import LangfuseSink
 from harness.tools import (
+    AskUserLimits,
     EditFileLimits,
     FileVersions,
     GrepLimits,
     PluginContext,
     ReadFileLimits,
+    TodoLimits,
     Workspace,
     WriteFileLimits,
+    ask_user_tool,
     edit_file_tool,
     find_ripgrep,
     grep_tool,
     list_dir_tool,
     load_plugin_tools,
     read_file_tool,
+    todo_tool,
     write_file_tool,
 )
 
@@ -235,7 +240,7 @@ def build_provider(s:Settings)->ModelProvider:
     )
     return RetryingProvider(IdleTimeoutProvider(adapter, idle_seconds=s.idle_secs), policy)
 
-def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
+def build_tools(s: Settings, asker: Asker | None = None) -> tuple[ToolSpec, ...]:
     workspace = Workspace(s.workspace_dir, blocked=s.blocked_files, skipped=s.skipped_names)
     limits = ReadFileLimits(
         max_lines=s.read_file_max_lines,
@@ -260,6 +265,16 @@ def build_tools(s: Settings) -> tuple[ToolSpec, ...]:
         edit_file_tool(workspace, versions, edit_limits),
         write_file_tool(workspace, versions, write_limits),
     ]
+
+    if s.todo_enabled:
+        tools.append(todo_tool(TodoLimits(max_items=s.todo_max_items, max_item_chars=s.todo_max_item_chars)))
+    if s.ask_user_enabled and asker is not None:  # no asker: nobody can answer, e.g. a script
+        ask_limits = AskUserLimits(
+            max_questions=s.ask_user_max_questions,
+            max_options=s.ask_user_max_options,
+            timeout_secs=s.ask_user_timeout_secs,
+        )
+        tools.append(ask_user_tool(asker, ask_limits))
 
 
     tools += load_plugin_tools(s.plugins, PluginContext(workspace, versions, s.plugin_options))
@@ -316,9 +331,9 @@ def build_system_prompt(s: Settings) -> str:
         project_files=project_files,
     )
 
-def build_guarded_tools(s: Settings, approver: Approver) -> tuple[ToolSpec, ...]:
+def build_guarded_tools(s: Settings, approver: Approver, asker: Asker | None = None) -> tuple[ToolSpec, ...]:
     """The only tools a session gets: each one passes the permission gate before it runs."""
-    tools = build_tools(s)
+    tools = build_tools(s, asker)
     unknown = set(s.always_ask_tools) - {tool.name for tool in tools}
     if unknown:
         raise HarnessError(f"HARNESS_ALWAYS_ASK_TOOLS names unknown tools: {', '.join(sorted(unknown))}")
@@ -372,7 +387,11 @@ def with_model_info(s: Settings, catalog: ModelCatalog) -> Settings:
                 update.get("prune_ctx_win_tokens", s.prune_ctx_win_tokens), update["max_tokens"])
     return s.model_copy(update=update)
 
-def build_session(session_id: str, settings: Settings, *, user_id: str, approver: Approver) -> Session:
+def build_session(session_id: str,
+                  settings: Settings,
+                  *, user_id: str,
+                  approver: Approver,
+                  asker: Asker | None = None) -> Session:
 
     settings = with_model_info(settings, load_catalog(settings.models_file))
 
@@ -404,7 +423,7 @@ def build_session(session_id: str, settings: Settings, *, user_id: str, approver
         pruner=pruner,
         event_log=event_log,
         meta_store=meta_store,
-        tools=build_guarded_tools(settings, approver=approver),
+        tools=build_guarded_tools(settings, approver=approver, asker=asker),
         chars_per_token=settings.chars_per_token,
         system_prompt=build_system_prompt(settings),
         limits=build_limits(settings),

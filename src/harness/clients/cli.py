@@ -16,9 +16,11 @@ from harness.core import (
     TurnEnded,
 )
 from harness.runtime import Session
+from harness.tools import ASK_USER_TOOL, TODO_TOOL
 
 EXIT_COMMAND = "/exit"
 QUIT_HINT = "(Ctrl-D or /exit to quit)"
+_QUIET_TOOLS = (ASK_USER_TOOL, TODO_TOOL)
 
 type ReadLine = Callable[[], Awaitable[str | None]]  # None means end of input (Ctrl-D)
 
@@ -75,6 +77,12 @@ class Repl:
 
     def _show(self, event: Event) -> None:
         match event:
+
+            case ToolCallStarted(call=call) if call.name in _QUIET_TOOLS:
+                pass  # ask_user shows its questions, todo_write its list when it ends
+            case ToolCallEnded(call=call, result=result) if call.name == TODO_TOOL and not result.is_error:
+                self._end_line()
+                self._write(f"{result.content}\n")
             case TextDelta(text=text):
                 self._write(text)
             case EngineFailed(error=error):

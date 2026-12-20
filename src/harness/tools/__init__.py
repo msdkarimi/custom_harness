@@ -1,3 +1,4 @@
+from harness.tools.ask_user import ASK_USER_TOOL, AskUserLimits, ask_user_tool
 from harness.tools.file.atomic import replace_file
 from harness.tools.file.edit_file import EditFileLimits, edit_file_tool
 from harness.tools.file.read_file import ReadFileLimits, read_file_tool
@@ -8,16 +9,22 @@ from harness.tools.grep import GrepLimits, grep_tool
 from harness.tools.list_dir import list_dir_tool
 from harness.tools.plugins import PluginContext, load_plugin_tools
 from harness.tools.ripgrep import find_ripgrep
+from harness.tools.todo import TODO_TOOL, TodoLimits, todo_tool
 
 __all__ = [
+    "ASK_USER_TOOL",
+    "TODO_TOOL",
+    "AskUserLimits",
     "EditFileLimits",
     "FileVersions",
     "GrepLimits",
     "PluginContext",
     "ReadFileLimits",
+    "TodoLimits",
     "Workspace",
     "WorkspaceError",
     "WriteFileLimits",
+    "ask_user_tool",
     "edit_file_tool",
     "find_ripgrep",
     "grep_tool",
@@ -25,5 +32,6 @@ __all__ = [
     "load_plugin_tools",
     "read_file_tool",
     "replace_file",
-    "write_file_tool",
+    "todo_tool",
+    "write_file_tool"
 ]

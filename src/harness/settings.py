@@ -157,6 +157,17 @@ class Settings(BaseSettings):
     grep_install_timeout_secs: float = Field(default=30.0, gt=0)
     vendor_dir: Path = Path.home() / "harness" / "vendor" # in case of downloading the official release
 
+    # --- todo_write ---
+    todo_enabled: bool = True
+    todo_max_items: int = Field(default=20, ge=1)
+    todo_max_item_chars: int = Field(default=200, ge=1)
+
+    # --- ask_user ---
+    ask_user_enabled: bool = True  # only where a person can answer, e.g. the terminal chat
+    ask_user_max_questions: int = Field(default=4, ge=1)  # per call
+    ask_user_max_options: int = Field(default=6, ge=2)  # per question
+    ask_user_timeout_secs: float | None = Field(default=1_800, gt=0)  # then the agent goes on; None: wait forever
+
     # --- plugins ---
     # Modules that add tools, e.g. a private folder that git ignores. Set them in .env, never as a default here,
     # so a copy of the project without those files still starts.

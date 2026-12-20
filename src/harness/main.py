@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from harness.bootstrap import build_session, configure_logger
 from harness.clients.approval import CliApprover
 from harness.clients.cli import Repl
+from harness.clients.questions import CliAsker
 from harness.clients.terminal import Terminal
 from harness.core import HarnessError
 from harness.runtime import Session
@@ -54,7 +55,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         terminal = Terminal()
         approver = CliApprover(ask=terminal.ask_fresh, out=sys.stdout, max_chars=settings.approval_max_chars)
-        session = build_session(session_id, settings, user_id=settings.user_id, approver=approver)
+        asker = CliAsker(ask=terminal.ask_fresh, out=sys.stdout)
+        session = build_session(session_id, settings, user_id=settings.user_id, approver=approver, asker=asker)
         # asyncio.run(_chat(session, session_id, terminal))
         with terminal.pasting():
             asyncio.run(_chat(session, session_id, terminal))
