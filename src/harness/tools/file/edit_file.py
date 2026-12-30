@@ -1,6 +1,7 @@
 import asyncio
 import os
 from difflib import SequenceMatcher
+from itertools import pairwise
 from pathlib import Path
 from typing import Final
 
@@ -18,10 +19,12 @@ from harness.tools.file.atomic import replace_file
 from harness.tools.file.versions import FileVersions
 from harness.tools.file.workspace import Workspace
 
-_DESCRIPTION: Final = """Replace one piece of text in an existing file.
-Read the file with read_file first. Copy old_text exactly, with its indentation but without the line numbers.
-old_text must match exactly one place: if it matches several, add the lines around it.
-To change several places, call the tool once for each."""
+_DESCRIPTION: Final = """Replace text in an existing file. Read the file with read_file first.
+Put all your changes to one file in one call: one item in `edits` for each place.
+Copy each old_text exactly, with its indentation but without the line numbers. Each old_text must match \
+exactly one place in the file as it is before this call: if it matches several, add the lines around it.
+Edits must not overlap. They are made together, or none of them if one does not fit.
+At most {max_edits} edits per call."""
 
 
 class EditError(HarnessError):
@@ -30,37 +33,54 @@ class EditError(HarnessError):
 
 class EditFileLimits(HarnessModel):
     max_bytes: int = Field(ge=1)  # the whole file is loaded into memory
-    diff_context_lines: int = Field(ge=0)  # unchanged lines shown around the change
+    diff_context_lines: int = Field(ge=0)  # unchanged lines shown around each change
+    max_edits: int = Field(ge=1)  # per call
 
 
-class EditFileArgs(HarnessModel):
-    path: str = Field(min_length=1, description="File path, relative to the workspace root")
+class TextEdit(HarnessModel):
     old_text: str = Field(min_length=1, description="The exact text to replace")
     new_text: str = Field(description="The text to put in its place; empty deletes old_text")
 
 
-class _Edit(HarnessModel):
-    """A checked edit that is not written yet."""
+class EditFileArgs(HarnessModel):
+    path: str = Field(min_length=1, description="File path, relative to the workspace root")
+    edits: list[TextEdit] = Field(min_length=1, description="The changes, one for each place")
 
-    before: str
-    start: int  # old text is before[start:end]
+
+class _Change(HarnessModel):
+    start: int  # the old text is before[start:end]
     end: int
     new_text: str
 
-    @property
-    def after(self) -> str:
-        return self.before[: self.start] + self.new_text + self.before[self.end :]
+
+class _Edit(HarnessModel):
+    """Checked changes that are not written yet. Sorted by position, not overlapping."""
+
+    before: str
+    changes: tuple[_Change, ...]
 
     @property
-    def line(self) -> int:
-        return _line_at(self.before, self.start)
+    def after(self) -> str:
+        parts: list[str] = []
+        done = 0
+        for change in self.changes:
+            parts += [self.before[done : change.start], change.new_text]
+            done = change.end
+        return "".join([*parts, self.before[done:]])
+
+    @property
+    def lines(self) -> list[int]:
+        return [_line_at(self.before, change.start) for change in self.changes]
 
 
 def edit_file_tool(workspace: Workspace, versions: FileVersions, limits: EditFileLimits) -> ToolSpec:
     async def handler(args: EditFileArgs, ctx: ToolCallContext) -> ToolResult:
         path = workspace.resolve_for_write(args.path)
-        line = await asyncio.to_thread(_apply, path, args, versions, limits)
-        return ToolResult(content=f"Edited {workspace.display(path)} at line {line}.")
+        lines = await asyncio.to_thread(_apply, path, args, versions, limits)
+        name = workspace.display(path)
+        if len(lines) == 1:
+            return ToolResult(content=f"Edited {name} at line {lines[0]}.")
+        return ToolResult(content=f"Edited {name}: {len(lines)} changes, at lines {', '.join(map(str, lines))}.")
 
     async def preview(args: EditFileArgs) -> str:
         path = workspace.resolve_for_write(args.path)
@@ -69,7 +89,7 @@ def edit_file_tool(workspace: Workspace, versions: FileVersions, limits: EditFil
 
     return define_tool(
         name="edit_file",
-        description=_DESCRIPTION,
+        description=_DESCRIPTION.format(max_edits=limits.max_edits),
         args=EditFileArgs,
         handler=handler,
         edits_files=True,
@@ -78,16 +98,18 @@ def edit_file_tool(workspace: Workspace, versions: FileVersions, limits: EditFil
     )
 
 
-def _apply(path: Path, args: EditFileArgs, versions: FileVersions, limits: EditFileLimits) -> int:
+def _apply(path: Path, args: EditFileArgs, versions: FileVersions, limits: EditFileLimits) -> list[int]:
     with versions.write_lock:
         # Checked again: the user may have changed the file while the approval question was open.
         edit = _plan(path, args, versions, limits)
         versions.remember(path, replace_file(path, edit.after.encode("utf-8")))
-    return edit.line
+    return edit.lines
 
 
 def _plan(path: Path, args: EditFileArgs, versions: FileVersions, limits: EditFileLimits) -> _Edit:
     """Every check happens here, so the user is never asked about an edit that cannot work."""
+    if len(args.edits) > limits.max_edits:
+        raise EditError(f"{len(args.edits)} edits in one call; the limit is {limits.max_edits}. Split them into two calls")
     if not path.is_file():
         raise EditError(f"file not found: {args.path!r}")
     if not versions.was_read(path):
@@ -107,16 +129,25 @@ def _plan(path: Path, args: EditFileArgs, versions: FileVersions, limits: EditFi
     except UnicodeDecodeError as exc:
         raise EditError(f"{args.path!r} is not UTF-8 text, so it cannot be edited") from exc
 
-    old, new = _with_line_endings_of(text, args.old_text, args.new_text)
-    if old == new:
-        raise EditError("old_text and new_text are the same; nothing would change")
-    places = _find_all(text, old)
-    if not places:
-        raise EditError(f"old_text was not found in {args.path!r}; copy it exactly, without the line numbers")
-    if len(places) > 1:
-        lines = ", ".join(str(_line_at(text, place)) for place in places[:10])
-        raise EditError(f"old_text matches {len(places)} places (lines {lines}); add the lines around the one you mean")
-    return _Edit(before=text, start=places[0], end=places[0] + len(old), new_text=new)
+    found: list[tuple[int, _Change]] = []
+    for number, item in enumerate(args.edits, 1):
+        which = f"edit {number}: " if len(args.edits) > 1 else ""  # the model must know which one to fix
+        old, new = _with_line_endings_of(text, item.old_text, item.new_text)
+        if old == new:
+            raise EditError(f"{which}old_text and new_text are the same; nothing would change")
+        places = _find_all(text, old)
+        if not places:
+            raise EditError(f"{which}old_text was not found in {args.path!r}; copy it exactly, without the line numbers")
+        if len(places) > 1:
+            lines = ", ".join(str(_line_at(text, place)) for place in places[:10])
+            raise EditError(f"{which}old_text matches {len(places)} places (lines {lines}); add the lines around the one you mean")
+        found.append((number, _Change(start=places[0], end=places[0] + len(old), new_text=new)))
+
+    found.sort(key=lambda pair: pair[1].start)
+    for (first, a), (second, b) in pairwise(found):
+        if b.start < a.end:
+            raise EditError(f"edits {min(first, second)} and {max(first, second)} overlap; make them one edit")
+    return _Edit(before=text, changes=tuple(change for _, change in found))
 
 
 def _with_line_endings_of(text: str, old: str, new: str) -> tuple[str, str]:
@@ -147,19 +178,23 @@ def _line_at(text: str, position: int) -> int:
 
 
 def _diff(name: str, edit: _Edit, *, context: int) -> str:
+    """One part per change. Line numbers are those of the file before the edit."""
+    return "\n\n".join(_diff_one(name, edit.before, change, context=context) for change in edit.changes)
+
+
+def _diff_one(name: str, text: str, change: _Change, *, context: int) -> str:
     """Compares only the edited lines: difflib.unified_diff can mark a whole repetitive file as changed."""
-    text = edit.before
-    first = text.rfind("\n", 0, edit.start) + 1
-    last = text.find("\n", edit.end)
+    first = text.rfind("\n", 0, change.start) + 1
+    last = text.find("\n", change.end)
     if last == -1:
         last = len(text)
     old = _lines(text[first:last])
-    new = _lines(text[first : edit.start] + edit.new_text + text[edit.end : last])
+    new = _lines(text[first : change.start] + change.new_text + text[change.end : last])
     above = _lines(text[:first])[:-1]  # the last item is the empty text after the final newline
     below = _lines(text[last + 1 :]) if last < len(text) else []
 
     shown = above[max(0, len(above) - context) :]
-    out = [f"{name}, line {edit.line}", *(f"  {line}" for line in shown)]
+    out = [f"{name}, line {_line_at(text, change.start)}", *(f"  {line}" for line in shown)]
     for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if tag == "equal":
             out += [f"  {line}" for line in old[i1:i2]]

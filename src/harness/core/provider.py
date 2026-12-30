@@ -1,12 +1,7 @@
-"""Port for LLM providers.
-The LoopEngine talks to models only through these types. Providers (Anthropic,
-OpenAI, ...) translate their vendor's API to and from them.
-"""
-
 import json
 from collections.abc import AsyncGenerator, Iterable
 from enum import StrEnum
-from typing import Protocol, Self
+from typing import Literal, Protocol, Self
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -15,8 +10,11 @@ from harness.core.model import HarnessModel
 from harness.core.pruning import AppliedEdit, ToolUseClearing
 from harness.core.tools import ToolResult, ToolSchema, ToolSpec
 
-MAX_ARGS_IN_ERROR = 2_000
+MAX_ARGS_IN_ERROR = 4_096
 """How much of the model's raw arguments to echo back in a parse-error result."""
+
+# How long the model thinks before it answers. Not every model accepts every value.
+type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
 class ProviderStopReason(StrEnum):

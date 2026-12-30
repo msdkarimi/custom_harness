@@ -378,6 +378,11 @@ class Session:
         else:
             logger.debug("Cancelling Idle session %s has no effect!", self._session_id)
 
+    @property
+    def usage(self) -> SessionUsage | None:
+        """What the session used so far, its subagents included. None before its first turn."""
+        return self._meta.usage
+
     def if_session_lock_is_acquired(self) -> bool:
         return self._lock.locked()
 

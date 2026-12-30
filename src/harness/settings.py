@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import Field, JsonValue, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from harness.core import PermissionMode
+from harness.core import PermissionMode, ReasoningEffort
 
 
 class Settings(BaseSettings):
@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     max_tokens:int = Field(default=16_000, ge=1)
 
     #--- session ---
-    max_steps: int = Field(default=50, ge=1)
+    max_steps: int = Field(default=500, ge=1)
     max_input_chars: int | None = Field(default=100_000, ge=1)
 
     #--- session limits: None means no limit; each warns once at limit_warn_ratio, then stops the session ---
@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     openai_max_tokens_param: Literal["max_completion_tokens", "max_tokens"] = "max_completion_tokens"
     openai_send_cache_key: bool = True
     openai_api: Literal["chat", "responses"] = "chat"  # "responses": reasoning + tools; "chat": local servers
-    openai_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    openai_reasoning_effort: ReasoningEffort | None = None
 
     # --- monitoring ---
     langfuse_enabled: bool = False
@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     # --- edit_file ---
     edit_file_max_bytes: int = Field(default=1_000_000, ge=1)  # a larger file is refused
     edit_file_diff_context_lines: int = Field(default=3, ge=0)  # unchanged lines around the change, in the question
+    edit_file_max_edits: int = Field(default=20, ge=1)  # changes in one call; all are made, or none
 
     # --- read_file ---
     read_file_max_lines: int = Field(default=1_000, ge=1)
@@ -176,7 +177,7 @@ class Settings(BaseSettings):
 
     # --- compaction: summarize the older messages when the context is nearly full ---
     compaction_enabled: bool = True
-    compaction_trigger_ratio: float = Field(default=0.85, gt=0, lt=1)  # of prune_ctx_win_tokens, the model's window
+    compaction_trigger_ratio: float = Field(default=0.25, gt=0, lt=1)  # of prune_ctx_win_tokens, the model's window
     compaction_keep_tokens: int = Field(default=20_000, ge=0)  # the newest messages stay word for word
     compaction_max_tokens: int = Field(default=16_000, ge=1)  # for the summary, including the model's reasoning
     compaction_min_summary_chars: int = Field(default=200, ge=1)  # a shorter summary counts as a failure
@@ -196,3 +197,13 @@ class Settings(BaseSettings):
     project_skills_dir: Path = Path(".harness") / "skills"  # relative to the workspace; wins over the user's
     user_skills_dir: Path = Path.home() / "harness" / "skills"
     skill_max_chars: int = Field(default=30_000, ge=1)  # one SKILL.md; a larger skill is skipped with a warning
+
+    # --- agents: files that describe helpers the main agent can give a task to ---
+    agents_enabled: bool = True
+    project_agents_dir: Path = Path(".harness") / "agents"  # relative to the workspace; wins over the user's
+    user_agents_dir: Path = Path.home() / "harness" / "agents"
+    agent_prompt_file: str = "agent.md"  # the rules every agent gets, in harness/prompts
+    agent_max_chars: int = Field(default=20_000, ge=1)  # one agent file; a larger one is skipped with a warning
+    agent_max_steps: int = Field(default=40, ge=1)  # model calls per task; an agent file can set its own
+    agent_max_answer_chars: int = Field(default=20_000, ge=1)  # of the answer the main agent gets
+    agents_max_parallel: int = Field(default=4, ge=1)  # agents at work at the same time

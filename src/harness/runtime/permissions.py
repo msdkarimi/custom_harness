@@ -33,8 +33,11 @@ class PermissionGate:
         self._session_rules: list[AllowRule] = []
         self._asking = asyncio.Lock()  # tools can run in parallel; the user answers one question at a time
 
-
-    async def check(self, tool: ToolSpec, arguments: dict[str, JsonValue]) -> ApprovalRecord | None:
+    async def check(self,
+                    tool: ToolSpec,
+                    arguments: dict[str, JsonValue],
+                    *,
+                    agent: str | None = None,) -> ApprovalRecord | None:
         """The decision, or None when the tool needs no approval. A refusal comes before any permission."""
         if self._mode is PermissionMode.READ_ONLY and not tool.read_only:
             return ApprovalRecord(allowed=False, source="mode", reason="the session is in read-only mode")
@@ -46,7 +49,7 @@ class PermissionGate:
             if tool.edits_files and self._mode is PermissionMode.ACCEPT_EDITS:
                 return ApprovalRecord(allowed=True, source="mode")
 
-        request = ApprovalRequest(tool=tool.name, arguments=arguments, subject=subject)
+        request = ApprovalRequest(tool=tool.name, arguments=arguments, subject=subject, agent=agent)
         started = time.monotonic()  # before the lock: waiting behind another question counts too
         async with self._asking:
             record = await self._decide(tool, request)
@@ -81,15 +84,17 @@ class PermissionGate:
             case ApprovalScope.PROJECT:
                 await self._store.add(rule)
 
+def guard_tools(tools: Iterable[ToolSpec], gate: PermissionGate, *, agent: str | None = None) -> tuple[ToolSpec, ...]:
+    """Put the gate in front of every handler, so every engine can run a tool with approval.
 
-def guard_tools(tools: Iterable[ToolSpec], gate: PermissionGate) -> tuple[ToolSpec, ...]:
-    """Put the gate in front of every handler, so every engine can run a tool with approval."""
-    return tuple(_guard(tool, gate) for tool in tools)
+    `agent` names the subagent that gets the tools, so the user sees who is asking.
+    """
+    return tuple(_guard(tool, gate, agent) for tool in tools)
 
 
-def _guard(tool: ToolSpec, gate: PermissionGate) -> ToolSpec:
+def _guard(tool: ToolSpec, gate: PermissionGate, agent: str | None) -> ToolSpec:
     async def guarded(arguments: dict[str, JsonValue], ctx: ToolCallContext) -> ToolResult:
-        record = await gate.check(tool, arguments)
+        record = await gate.check(tool, arguments, agent=agent)
         if record is not None and not record.allowed:
             return ToolResult(content=_denied_text(tool.name, record.reason), is_error=True, approval=record)
         result = await run_handler(tool, arguments, ctx)  # a tool that crashes keeps its record too

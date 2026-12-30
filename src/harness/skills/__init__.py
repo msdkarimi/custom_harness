@@ -5,6 +5,7 @@ from harness.skills.discovery import (
     SkillRoot,
     discover_skills,
     load_skill,
+    split_frontmatter,
 )
 from harness.skills.tool import render_skill, skill_tool
 
@@ -17,4 +18,5 @@ __all__ = [
     "load_skill",
     "render_skill",
     "skill_tool",
+    "split_frontmatter",
 ]

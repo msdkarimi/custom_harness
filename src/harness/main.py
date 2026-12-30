@@ -8,6 +8,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from harness.bootstrap import build_session, configure_logger
+from harness.clients.agents import AgentProgress
 from harness.clients.approval import CliApprover
 from harness.clients.cli import Repl
 from harness.clients.questions import CliAsker
@@ -56,7 +57,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         terminal = Terminal()
         approver = CliApprover(ask=terminal.ask_fresh, out=sys.stdout, max_chars=settings.approval_max_chars)
         asker = CliAsker(ask=terminal.ask_fresh, out=sys.stdout)
-        session = build_session(session_id, settings, user_id=settings.user_id, approver=approver, asker=asker)
+        session = build_session(session_id, settings, user_id=settings.user_id, approver=approver, asker=asker,
+            on_agent_event=AgentProgress(sys.stdout).show,)
         # asyncio.run(_chat(session, session_id, terminal))
         with terminal.pasting():
             asyncio.run(_chat(session, session_id, terminal))

@@ -65,6 +65,7 @@ from harness.core.provider import (
     ProviderFinished,
     ProviderRetrying,
     ProviderStopReason,
+    ReasoningEffort,
     TextChunk,
     ToolCallReady,
     Usage,
@@ -98,6 +99,7 @@ from harness.core.store import (
     SessionMetaStore,
 )
 from harness.core.tools import (
+    SubagentRun,
     ToolCallContext,
     ToolHandler,
     ToolResult,
@@ -171,6 +173,7 @@ __all__ = [
     "Question",
     "QuestionOption",
     "QuestionOutcome",
+    "ReasoningEffort",
     "RequestProjector",
     "Role",
     "RuleStore",
@@ -181,6 +184,7 @@ __all__ = [
     "SessionUsage",
     "Severity",
     "StopReason",
+    "SubagentRun",
     "TextChunk",
     "TextDelta",
     "ToolCall",

@@ -85,6 +85,15 @@ class Repl:
                 self._write(f"{result.content}\n")
             case TextDelta(text=text):
                 self._write(text)
+            case ToolCallEnded(result=result) if result.subagent is not None:
+                run = result.subagent
+                self._end_line()
+                self._write(
+                    f"[🤖{run.agent} {'failed' if result.is_error else 'done'}: {run.usage.steps} steps, "
+                    f"{run.usage.input_tokens + run.usage.output_tokens:,} tokens, ${run.usage.cost_usd:.4f}]\n"
+                )
+                if result.is_error:
+                    self._write(f"[⚠️{result.content[:200]!r}]\n")
             case EngineFailed(error=error):
                 self._end_line()
                 self._write(f"[❌error: {error}]\n")

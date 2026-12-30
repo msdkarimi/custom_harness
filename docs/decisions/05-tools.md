@@ -6,4 +6,5 @@
 - add handler for  asking questions/options from user
 - handle approval for other kind of clients except for terminal. 
 - add write file tool for later.
+- multi edit?
 - handling artifacts -> both on load and generation

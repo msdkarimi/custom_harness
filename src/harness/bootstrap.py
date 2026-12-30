@@ -1,9 +1,20 @@
 import logging
 import sys
+from collections.abc import Sequence
 from datetime import date
+from functools import partial
 
 from langfuse import Langfuse, is_langfuse_span
 
+from harness.agents import (
+    Agent,
+    AgentFileError,
+    AgentRunner,
+    OnAgentEvent,
+    agent_tool,
+    discover_agents,
+    pick_tools,
+)
 from harness.context import (
     AgeProjector,
     AgePruner,
@@ -17,7 +28,9 @@ from harness.core import (
     Approver,
     Asker,
     Compactor,
+    ConversationStore,
     Engine,
+    EventLog,
     EventSink,
     HarnessError,
     HistoryPruner,
@@ -27,6 +40,7 @@ from harness.core import (
     PruningPolicy,
     RequestProjector,
     SessionLimit,
+    SessionMetaStore,
     ToolSpec,
     ToolUseClearing,
 )
@@ -58,6 +72,8 @@ from harness.settings import Settings
 from harness.skills import Skill, SkillRoot, discover_skills, skill_tool
 from harness.telemetry import LangfuseSink
 from harness.tools import (
+    ASK_USER_TOOL,
+    TODO_TOOL,
     AskUserLimits,
     EditFileLimits,
     FileVersions,
@@ -79,6 +95,10 @@ from harness.tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+# An agent cannot talk to the user, and its plan would replace the main agent's on the screen.
+# run_agent is not in build_tools, so an agent can never start another one.
+_NOT_FOR_AGENTS = (ASK_USER_TOOL, TODO_TOOL)
 
 def configure_logger(level:str)->None:
     """Third-party loggers at WARNING; harness loggers at `level`; everything to stderr."""
@@ -250,6 +270,7 @@ def build_tools(s: Settings, asker: Asker | None = None) -> tuple[ToolSpec, ...]
     edit_limits = EditFileLimits(
         max_bytes=s.edit_file_max_bytes,
         diff_context_lines=s.edit_file_diff_context_lines,
+        max_edits=s.edit_file_max_edits,
     )
 
     write_limits = WriteFileLimits(
@@ -316,8 +337,12 @@ def build_skills(s: Settings) -> list[Skill]:
     logger.info("skills: %s", ", ".join(skill.name for skill in skills) or "none")
     return skills
 
-def build_system_prompt(s: Settings) -> str:
+
+def build_system_prompt(s: Settings, agent: Agent | None = None) -> str:
     """Built once per session. A resumed session keeps the prompt it started with."""
+    base = load_base_prompt(s.base_system_prompt_file)
+    if agent is not None:
+        base = f'{load_base_prompt(s.agent_prompt_file)}\n\n<agent name="{agent.name}">\n{agent.instructions}\n</agent>'
     workspace = s.workspace_dir.expanduser().resolve()
     project_files = find_project_files(
         workspace,
@@ -325,25 +350,30 @@ def build_system_prompt(s: Settings) -> str:
         max_chars=s.project_instructions_max_chars,
     )
     return render_system_prompt(
-        load_base_prompt(s.base_system_prompt_file),
+        base,
         workspace=workspace,
         today=date.today(),
         project_files=project_files,
     )
 
-def build_guarded_tools(s: Settings, approver: Approver, asker: Asker | None = None) -> tuple[ToolSpec, ...]:
+def build_gate(s: Settings, approver: Approver) -> PermissionGate:
+    """One per session. Its agents share it: the same mode, the same rules, one question at a time."""
+    workspace = s.workspace_dir.expanduser().resolve()
+    store = JsonRuleStore(s.permissions_dir.expanduser(), workspace=workspace)
+    return PermissionGate(s.permission_mode, approver=approver, store=store)
+
+def guarded(s: Settings, tools: Sequence[ToolSpec], gate: PermissionGate, *, agent: str | None = None) -> tuple[ToolSpec, ...]:
     """The only tools a session gets: each one passes the permission gate before it runs."""
-    tools = build_tools(s, asker)
+    marked = [
+        tool.model_copy(update={"needs_approval": True}) if tool.name in s.always_ask_tools else tool
+        for tool in tools
+    ]
+    return guard_tools(marked, gate, agent=agent)
+
+def check_always_ask(s: Settings, tools: Sequence[ToolSpec]) -> None:
     unknown = set(s.always_ask_tools) - {tool.name for tool in tools}
     if unknown:
         raise HarnessError(f"HARNESS_ALWAYS_ASK_TOOLS names unknown tools: {', '.join(sorted(unknown))}")
-    tools = tuple(
-        tool.model_copy(update={"needs_approval": True}) if tool.name in s.always_ask_tools else tool
-        for tool in tools
-    )
-    workspace = s.workspace_dir.expanduser().resolve()
-    store = JsonRuleStore(s.permissions_dir.expanduser(), workspace=workspace)
-    return guard_tools(tools, PermissionGate(s.permission_mode, approver=approver, store=store))
 
 def build_prices(s: Settings) -> Prices | None:
     if s.price_input_per_mtok is None and s.price_output_per_mtok is None:
@@ -387,13 +417,104 @@ def with_model_info(s: Settings, catalog: ModelCatalog) -> Settings:
                 update.get("prune_ctx_win_tokens", s.prune_ctx_win_tokens), update["max_tokens"])
     return s.model_copy(update=update)
 
+def tools_for_agent(s: Settings, agent: Agent) -> tuple[ToolSpec, ...]:
+    """New for every task: an agent must have read a file itself before it can edit it."""
+    # The main session has already tried to install ripgrep.
+    tools = build_tools(s.model_copy(update={"grep_auto_install": False}))
+    return pick_tools(agent, [tool for tool in tools if tool.name not in _NOT_FOR_AGENTS])
+
+def settings_for_agent(s: Settings, agent: Agent, catalog: ModelCatalog) -> Settings:
+    """The main agent's settings, with the agent's own model. Its window and prices come from the model list."""
+    # An agent has one turn per task, or two: the turn limit is for the user's prompts.
+    update: dict[str, object] = {"limit_max_turns": None}
+    if agent.reasoning_effort is not None:
+        # TODO later i have to remember to add anthropic's as well.
+        update["openai_reasoning_effort"] = agent.reasoning_effort
+    if agent.model is not None and agent.model != s.model:
+        info = catalog.get(agent.model)
+        if info is None:
+            raise AgentFileError(f"model {agent.model!r} is not in {catalog.source}")
+        # The main agent's summary size may not fit a smaller model.
+        room = info.context_window - int(info.context_window * s.compaction_trigger_ratio)
+        update |= {
+            "model": agent.model,
+            "max_tokens": min(s.max_tokens, info.max_output_tokens),
+            "prune_ctx_win_tokens": info.context_window,
+            "compaction_max_tokens": min(s.compaction_max_tokens, info.max_output_tokens, room),
+            "price_input_per_mtok": info.price_input,
+            "price_output_per_mtok": info.price_output,
+            "price_cache_read_per_mtok": info.price_cache_read,
+        }
+    return s.model_copy(update=update)
+
+def build_agent_tool(
+    s: Settings,
+    catalog: ModelCatalog,
+    *,
+    user_id: str,
+    gate: PermissionGate,
+    store: ConversationStore,
+    event_log: EventLog,
+    meta_store: SessionMetaStore,
+    sink: EventSink,
+    on_event: OnAgentEvent | None = None,
+) -> ToolSpec | None:
+    """The tool that runs agents, or None when there are none."""
+    if not s.agents_enabled:
+        return None
+    workspace = s.workspace_dir.expanduser().resolve()
+    folders = [workspace / s.project_agents_dir, s.user_agents_dir.expanduser()]
+
+    agents: list[Agent] = [] # list of all agents
+    writers: set[str] = set() # set of tools that writes
+    sessions: dict[str, partial[Session]] = {}  # by agent: everything that is the same for each of its tasks
+    for agent in discover_agents(folders, max_chars=s.agent_max_chars):
+        try:  # what is wrong with an agent shows up here, at the start, and not in the middle of a task
+            own = settings_for_agent(s, agent, catalog)
+            projector, pruner = build_context_reduction(own)
+            sessions[agent.name] = partial(
+                Session,
+                user_id=user_id,
+                engine=build_engine(own, projector),
+                store=store,
+                sink=sink,
+                max_input_chars=own.max_input_chars,
+                pruner=pruner,
+                event_log=event_log,
+                meta_store=meta_store,
+                chars_per_token=own.chars_per_token,
+                system_prompt=build_system_prompt(own, agent),
+                limits=build_limits(own),
+                prices=build_prices(own),
+            )
+            if any(not tool.read_only for tool in tools_for_agent(s, agent)):
+                writers.add(agent.name)
+        except HarnessError as exc:
+            logger.warning("skipped agent %r: %s", agent.name, exc)
+            continue
+        agents.append(agent)
+    logger.info("agents: %s", ", ".join(agent.name for agent in agents) or "none")
+    if not agents:
+        return None
+
+    def make_session(agent: Agent, session_id: str, max_steps: int) -> Session:
+        tools = guarded(s, tools_for_agent(s, agent), gate, agent=agent.name)
+        return sessions[agent.name](session_id, tools=tools, max_steps=max_steps)
+
+    runner = AgentRunner(
+        make_session, max_steps=s.agent_max_steps, max_parallel=s.agents_max_parallel, writers=writers, on_event=on_event,
+    )
+    return agent_tool(agents, runner, max_answer_chars=s.agent_max_answer_chars)
+
 def build_session(session_id: str,
                   settings: Settings,
                   *, user_id: str,
                   approver: Approver,
-                  asker: Asker | None = None) -> Session:
+                  asker: Asker | None = None,
+                  on_agent_event: OnAgentEvent | None = None,) -> Session:
 
-    settings = with_model_info(settings, load_catalog(settings.models_file))
+    catalog = load_catalog(settings.models_file)
+    settings = with_model_info(settings, catalog)
 
     store = JsonlConversationStore(
         settings.sessions_dir,
@@ -412,6 +533,18 @@ def build_session(session_id: str,
     sink = build_sink(settings)
     # sink = FanOutSink(telemetry_a, telemetry_b) # one needed!
 
+    # gating tools for permissions
+    gate = build_gate(settings, approver)
+    tools = list(build_tools(settings, asker))
+    run_agent = build_agent_tool(
+        settings, catalog, user_id=user_id, gate=gate, store=store, event_log=event_log, meta_store=meta_store,
+        sink=sink, on_event=on_agent_event,)
+
+    if run_agent is not None:
+        tools.append(run_agent)
+    check_always_ask(settings, tools)
+
+
     return Session(
         session_id,
         user_id=user_id,
@@ -423,7 +556,7 @@ def build_session(session_id: str,
         pruner=pruner,
         event_log=event_log,
         meta_store=meta_store,
-        tools=build_guarded_tools(settings, approver=approver, asker=asker),
+        tools=guarded(settings, tools, gate),
         chars_per_token=settings.chars_per_token,
         system_prompt=build_system_prompt(settings),
         limits=build_limits(settings),

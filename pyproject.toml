@@ -9,6 +9,7 @@ version = "0.1.0"
 description = "This project is meant to be a general purpose harness for different kind of agentic tasks."
 requires-python = ">=3.13"
 dependencies = [
+    "ezdxf>=1.4.5",
     "langfuse>=5.3.0,<6",
     "openai>=3.65.0",
     "pydantic>=2.14.4",
@@ -49,22 +50,13 @@ name = "Layered architecture"
 type = "layers"
 layers = [
     "harness.clients",
+    "harness.agents",
     "harness.runtime",
     "harness.tools | harness.skills | harness.sessions | harness.engines | harness.providers | harness.context | harness.telemetry | harness.prompts",
     "harness.core"
 ]
-# 2. Contract for allowed imports
-#[[tool.importlinter.contracts]]
-#name = "Only engines may import LangX."
-#type = "protected"
-#protected_modules = ["langgraph", "langchain_core"]
-#allowed_importers = ["harness.engines"]
-#broken_contract_guidance = """
-#LangGraph must stay inside harness.engines.
-#Depend on the Protocols in harness.core instead, and let bootstrap wire in the engine.
-#"""
 
-# 3. One place for env. varibale loading.
+# 2. One place for env. varibale loading.
 [[tool.importlinter.contracts]]
 name = "Only bootstrap reads configuration"
 type = "protected"

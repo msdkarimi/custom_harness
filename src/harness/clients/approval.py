@@ -45,8 +45,9 @@ class CliApprover:
         if request.subject is not None:
             what += f" with `{_one_line(request.subject)}`"
         details = request.preview or json.dumps(request.arguments, indent=2, ensure_ascii=False)
+        who = f" (agent {visible(request.agent)})" if request.agent else ""
         return (
-            f"\n--- `{visible(request.tool)}` needs your approval ---\n"
+            f"\n--- `{visible(request.tool)}`{who} needs your approval ---\n"
             f"{self._shorten(visible(details))}\n"
             "  y  allow once\n"
             f"  s  allow {visible(what)} for this session\n"

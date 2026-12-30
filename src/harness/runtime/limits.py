@@ -102,11 +102,21 @@ def count(usage: SessionUsage, event: Event, prices: Prices | None) -> SessionUs
             return _add(usage, spent, prices, steps=1)
         case HistoryCompacted(compaction=compaction):
             return _add(usage, compaction.usage, prices)  # the summary is a model call too
-        case ToolCallEnded():
-            return usage.model_copy(update={"tool_calls": usage.tool_calls + 1})
+        case ToolCallEnded(result=result):
+            usage = usage.model_copy(update={"tool_calls": usage.tool_calls + 1})
+            return usage if result.subagent is None else _add_subagent(usage, result.subagent.usage)
         case _:
             return None
 
+def _add_subagent(usage: SessionUsage, spent: SessionUsage) -> SessionUsage:
+    """An agent's cost is already computed with the prices of its own model."""
+    return usage.model_copy(update={
+        "steps": usage.steps + spent.steps,
+        "tool_calls": usage.tool_calls + spent.tool_calls,
+        "input_tokens": usage.input_tokens + spent.input_tokens,
+        "output_tokens": usage.output_tokens + spent.output_tokens,
+        "cost_usd": usage.cost_usd + spent.cost_usd,
+    })
 
 def check(limits: Sequence[SessionLimit],
           usage: SessionUsage,

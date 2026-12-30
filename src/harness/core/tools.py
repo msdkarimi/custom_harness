@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from harness.core.approval import ApprovalRecord
 from harness.core.errors import HarnessError
+from harness.core.limits import SessionUsage
 from harness.core.messages import Message, Role, ToolCall
 from harness.core.model import HarnessModel
 
@@ -14,12 +15,18 @@ DEFAULT_MAX_OUTPUT_CHARS = 40_000  # about 10k tokens; put this below the import
 class InvalidToolArguments(HarnessError):
     """The model sent arguments that do not fit the tool. The message is shown to the model."""
 
+class SubagentRun(HarnessModel):
+    """Which agent produced a tool result, and what it used. Logged with the result, never sent to the model."""
+    agent: str
+    session_id: str  # the agent's own session: its full history is saved there
+    usage: SessionUsage
 
 class ToolResult(HarnessModel):
     """Result of a tool call."""
     content: str
     is_error:bool = False
     approval: ApprovalRecord | None = None  # None: the tool needed no approval
+    subagent: SubagentRun | None = None  # only for a call that ran another agent
 
 class ToolCallContext(HarnessModel):
     """Context of a given tool call.

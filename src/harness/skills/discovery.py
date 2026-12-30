@@ -72,7 +72,7 @@ def load_skill(file: Path, *, source: SkillSource, max_chars: int) -> Skill:
     except OSError as exc:
         raise SkillFormatError(f"cannot be read: {exc}") from exc
 
-    meta, body = _split(text)
+    meta, body = split_frontmatter(text)
     name = _check_name(meta.get("name"), folder=file.parent)
     description = _check_description(meta.get("description"))
     if not body:
@@ -82,7 +82,7 @@ def load_skill(file: Path, *, source: SkillSource, max_chars: int) -> Skill:
     return Skill(name=name, description=description, folder=file.parent, body=body, source=source)
 
 
-def _split(text: str) -> tuple[dict[str, Any], str]:
+def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     match = _FRONTMATTER.match(text)
     if match is None:
         raise SkillFormatError("does not start with a '---' frontmatter block")

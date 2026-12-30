@@ -36,6 +36,7 @@ class ApprovalRequest(HarnessModel):
     tool: str # name of the given tool.
     arguments: dict[str, JsonValue] # input arguments for given tool
     subject: str | None = None  # e.g. the command; None: an answer that is remembered covers the whole tool
+    agent: str | None = None  # the subagent that wants the call; None: the main agent
     preview: str | None = None  # what the call will change, e.g. a diff; each client shows it in its own way
 
 
