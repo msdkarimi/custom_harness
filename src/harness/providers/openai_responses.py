@@ -1,12 +1,7 @@
-"""OpenAI Responses adapter (/v1/responses): reasoning and function tools together.
-
-Stateless: OpenAI stores nothing (store=False) and we send the full history every time.
-The model's output items (encrypted reasoning, messages, calls) are kept in
-provider_blocks and sent back unchanged, so the model keeps its reasoning between steps.
-"""
-
+import base64
 import json
-from collections.abc import AsyncGenerator, Iterable
+import logging
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from typing import Any, Final
 
 import openai
@@ -21,7 +16,9 @@ from openai.types.responses import (
 )
 
 from harness.core import (
+    HarnessError,
     Heartbeat,
+    ImageStore,
     Message,
     ModelRequest,
     ProviderBlocks,
@@ -42,6 +39,9 @@ from harness.core import (
 from harness.providers.openai_chat import map_openai_error, stream_error_kind
 
 _PROVIDER: Final = "openai_responses"  # marks the provider_blocks that this adapter can replay
+_NO_IMAGE: Final = "[The picture is not available. Do not describe it.]"
+
+logger = logging.getLogger(__name__)
 
 
 class OpenAIResponsesProvider:
@@ -55,6 +55,8 @@ class OpenAIResponsesProvider:
         reasoning_effort: str | None = None,
         send_cache_key: bool = True,
         timeout: float = 600.0,
+        images: ImageStore | None = None,  # None: the model cannot see pictures
+        image_detail: str = "high",
         client: openai.AsyncOpenAI | None = None,  # injectable for tests
     ) -> None:
         self._client = client or openai.AsyncOpenAI(
@@ -65,6 +67,8 @@ class OpenAIResponsesProvider:
         )
         self._reasoning_effort = reasoning_effort
         self._send_cache_key = send_cache_key
+        self._images = images
+        self._image_detail = image_detail
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[ProviderEvent]:
         if request.context_edits:
@@ -74,8 +78,10 @@ class OpenAIResponsesProvider:
                 retryable=False,
             )
 
+        urls = await self._image_urls(request.messages)
+
         try:
-            stream = await self._client.responses.create(**self._params(request), stream=True)
+            stream = await self._client.responses.create(**self._params(request, urls), stream=True)
         except openai.APIError as exc:
             raise map_openai_error(exc) from exc
 
@@ -131,10 +137,29 @@ class OpenAIResponsesProvider:
             provider_blocks=ProviderBlocks(provider=_PROVIDER, blocks=tuple(items)) if complete else None,
         )
 
-    def _params(self, request: ModelRequest) -> dict[str, Any]:
+    async def _image_urls(self, messages: Iterable[Message]) -> dict[str, str]:
+        """The pictures of this request as data URLs, by file name. One that is gone is left out."""
+
+        urls: dict[str, str] = {}
+        if self._images is None:
+            return urls
+        for part in (part for m in messages for part in m.images):
+            if part.file in urls:
+                continue
+            try:
+                data = await self._images.load(part.file)
+            except HarnessError as exc:  # e.g. the session folder was cleaned: the session must still work
+                logger.warning("picture left out: %s", exc)
+                continue
+            urls[part.file] = f"data:{part.media_type};base64,{base64.b64encode(data).decode('ascii')}"
+
+        return urls
+
+
+    def _params(self, request: ModelRequest, image_urls: Mapping[str, str]) -> dict[str, Any]:
         params: dict[str, Any] = {
             "model": request.model,
-            "input": to_responses_input(request.messages),
+            "input": to_responses_input(request.messages, image_urls, detail=self._image_detail),
             "max_output_tokens": request.max_tokens,  # reasoning tokens count too
             "store": False,
         }
@@ -152,7 +177,10 @@ class OpenAIResponsesProvider:
 # ---------- pure mapping functions (easy to unit test) ----------
 
 
-def to_responses_input(messages: Iterable[Message]) -> list[dict[str, Any]]:
+def to_responses_input(messages: Iterable[Message],
+                       image_urls: Mapping[str, str] | None = None,
+                       *,
+                       detail: str = "high") -> list[dict[str, Any]]:
     """One flat list of items. Here a tool call is its own item, not a field of the assistant message."""
     out: list[dict[str, Any]] = []
     for m in messages:
@@ -164,8 +192,23 @@ def to_responses_input(messages: Iterable[Message]) -> list[dict[str, Any]]:
             case Role.TOOL:
                 # no is_error field in this API: say it in the text
                 output = f"ERROR: {m.content}" if m.is_error else m.content
-                out.append({"type": "function_call_output", "call_id": m.tool_call_id, "output": output})
+                out.append({
+                    "type": "function_call_output",
+                    "call_id": m.tool_call_id,
+                    "output": _with_images(output, m, image_urls or {}, detail) if m.images else output,
+                })
     return out
+
+
+def _with_images(text: str, m: Message, urls: Mapping[str, str], detail: str) -> list[dict[str, Any]]:
+    """A result with pictures is a list of parts instead of one text."""
+    parts: list[dict[str, Any]] = [{"type": "input_text", "text": text}]
+    for image in m.images:
+        if (url := urls.get(image.file)) is not None:
+            parts.append({"type": "input_image", "image_url": url, "detail": detail})
+        else:
+            parts.append({"type": "input_text", "text": _NO_IMAGE})
+    return parts
 
 
 def _assistant_items(m: Message) -> list[dict[str, Any]]:

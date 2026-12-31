@@ -15,6 +15,7 @@ class ModelInfo(HarnessModel):
     price_input: float | None = Field(default=None, ge=0)  # USD per million tokens
     price_output: float | None = Field(default=None, ge=0)
     price_cache_read: float | None = Field(default=None, ge=0)  # None: the same as price_input
+    supports_images: bool = False  # the model can see pictures
 
     @model_validator(mode="after")
     def _both_prices_or_none(self) -> Self:

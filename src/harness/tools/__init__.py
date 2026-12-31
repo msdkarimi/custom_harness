@@ -6,6 +6,7 @@ from harness.tools.file.versions import FileVersions
 from harness.tools.file.workspace import Workspace, WorkspaceError
 from harness.tools.file.write_file import WriteFileLimits, write_file_tool
 from harness.tools.grep import GrepLimits, grep_tool
+from harness.tools.image import ImageLimits, view_image_tool
 from harness.tools.list_dir import list_dir_tool
 from harness.tools.plugins import PluginContext, load_plugin_tools
 from harness.tools.ripgrep import find_ripgrep
@@ -18,6 +19,7 @@ __all__ = [
     "EditFileLimits",
     "FileVersions",
     "GrepLimits",
+    "ImageLimits",
     "PluginContext",
     "ReadFileLimits",
     "TodoLimits",
@@ -33,5 +35,6 @@ __all__ = [
     "read_file_tool",
     "replace_file",
     "todo_tool",
+    "view_image_tool",
     "write_file_tool"
 ]

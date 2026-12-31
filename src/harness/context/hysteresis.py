@@ -1,4 +1,11 @@
-from harness.core import HARD_CLEAR_PLACEHOLDER, Message, Role, history_chars, turn_ages
+from harness.core import (
+    HARD_CLEAR_PLACEHOLDER,
+    Message,
+    Role,
+    clear_result,
+    history_tokens,
+    turn_ages,
+)
 
 
 class HysteresisPruner:
@@ -30,7 +37,8 @@ class HysteresisPruner:
                human_prompts: int,
                context_tokens: int | None) -> tuple[tuple[Message, ...], int]:
 
-        used = context_tokens if context_tokens is not None else history_chars(messages) // self._cpt
+        used = context_tokens if context_tokens is not None else history_tokens(messages, self._cpt)
+
         if used <= self.high_tokens:
             return messages, 0
 
@@ -41,7 +49,9 @@ class HysteresisPruner:
                 break
             if m.role is not Role.TOOL or ages[i] < self._keep or m.content == HARD_CLEAR_PLACEHOLDER:
                 continue
-            used -= max(0, len(m.content) - len(HARD_CLEAR_PLACEHOLDER)) // self._cpt
-            out[i] = m.model_copy(update={"content": HARD_CLEAR_PLACEHOLDER})
+
+            out[i] = clear_result(m)
+            used -= max(0, history_tokens((m,), self._cpt) - history_tokens((out[i],), self._cpt))
+
             cleared += 1
         return (tuple(out) if cleared else messages), cleared

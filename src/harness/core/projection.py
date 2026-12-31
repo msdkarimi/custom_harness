@@ -43,6 +43,10 @@ class PruningPolicy(HarnessModel):
 
 NO_PRUNING: Final = PruningPolicy(enabled=False)
 
+def clear_result(message: Message) -> Message:
+    """The same tool message without what the tool returned, pictures included."""
+    return message.model_copy(update={"content": HARD_CLEAR_PLACEHOLDER, "images": ()})
+
 
 def _trim(text: str, head: int, tail: int) -> str:
     end = text[-tail:] if tail else ""
@@ -56,6 +60,9 @@ def history_chars(messages: tuple[Message, ...]) -> int:
             total += len(call.name) + len(str(call.arguments))
     return total
 
+def history_tokens(messages: tuple[Message, ...], chars_per_token: int) -> int:
+    """Estimate: the text by its length, plus the pictures, which have no length."""
+    return history_chars(messages) // chars_per_token + sum(i.tokens for m in messages for i in m.images)
 
 def turn_ages(messages: tuple[Message, ...]) -> list[int]:
     """counting: walk back, +1 at each USER item after the first one seen,  most recent user message should have age=0
@@ -82,7 +89,7 @@ def should_prune(
     used = (
         context_tokens
         if context_tokens is not None
-        else history_chars(messages) // policy.chars_per_token
+        else history_tokens(messages, policy.chars_per_token)
     )
     return used > policy.context_window_tokens * policy.trigger_ratio
 
@@ -105,8 +112,9 @@ def project_for_request(
         if message.role is not Role.TOOL or ages[i] < policy.keep_last_turns:
             continue
         if ages[i] >= policy.hard_clear_after_turns:
-            new = HARD_CLEAR_PLACEHOLDER
-        elif len(message.content) > policy.soft_trim_threshold:
+            out[i] = clear_result(message)
+            continue
+        if len(message.content) > policy.soft_trim_threshold:
             new = _trim(message.content, policy.soft_trim_head, policy.soft_trim_tail)
         else:
             continue
@@ -143,7 +151,7 @@ def prune_retained(
             and ages[i] >= threshold
             and message.content != HARD_CLEAR_PLACEHOLDER
         ):
-            out[i] = message.model_copy(update={"content": HARD_CLEAR_PLACEHOLDER})
+            out[i] = clear_result(message)
             cleared += 1
     return (tuple(out) if cleared else messages), cleared
 
@@ -161,4 +169,4 @@ def estimate_context_tokens(
     """
     if reported is None or mark > len(messages):
         return None
-    return reported + history_chars(messages[mark:]) // chars_per_token
+    return reported + history_tokens(messages[mark:], chars_per_token)

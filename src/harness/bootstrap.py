@@ -18,8 +18,10 @@ from harness.agents import (
 from harness.context import (
     AgeProjector,
     AgePruner,
+    ChainProjector,
     CompactionLimits,
     HysteresisPruner,
+    ImageProjector,
     ServerToolUseClearing,
     SummaryCompactor,
     ToolUseClearProjector,
@@ -62,6 +64,7 @@ from harness.runtime import (
     standard_limits,
 )
 from harness.sessions import (
+    FileImageStore,
     JsonlConversationStore,
     JsonlEventLog,
     JsonRuleStore,
@@ -78,6 +81,7 @@ from harness.tools import (
     EditFileLimits,
     FileVersions,
     GrepLimits,
+    ImageLimits,
     PluginContext,
     ReadFileLimits,
     TodoLimits,
@@ -91,6 +95,7 @@ from harness.tools import (
     load_plugin_tools,
     read_file_tool,
     todo_tool,
+    view_image_tool,
     write_file_tool,
 )
 
@@ -182,6 +187,14 @@ def build_context_reduction(s: Settings) -> tuple[RequestProjector, HistoryPrune
     if (isinstance(projector, AgeProjector) and isinstance(pruner, HysteresisPruner)
             and projector.trigger_tokens <= pruner.high_tokens):
         raise HarnessError("the age projector's trigger must be above the hysteresis high mark, or they fight")
+
+    if s.image_input:  # after the check above, which must see the projector itself
+        if s.image_keep_in_context >= s.image_max_in_context:
+            raise HarnessError("HARNESS_IMAGE_KEEP_IN_CONTEXT must be below HARNESS_IMAGE_MAX_IN_CONTEXT")
+        projector = ChainProjector(
+            ImageProjector(most=s.image_max_in_context, keep=s.image_keep_in_context),
+            projector,)
+
     return projector, pruner
 
 def build_engine(settings:Settings, projector: RequestProjector|None=None)->Engine:
@@ -244,6 +257,8 @@ def build_provider(s:Settings)->ModelProvider:
                 reasoning_effort=s.openai_reasoning_effort,
                 send_cache_key=s.openai_send_cache_key,
                 timeout=s.request_timeout_secs,
+                images=FileImageStore(s.sessions_dir) if s.image_input else None,
+                image_detail = s.image_detail,
             )
         case "chat":
             adapter = OpenAIChatProvider(
@@ -286,6 +301,18 @@ def build_tools(s: Settings, asker: Asker | None = None) -> tuple[ToolSpec, ...]
         edit_file_tool(workspace, versions, edit_limits),
         write_file_tool(workspace, versions, write_limits),
     ]
+
+    if s.image_input and s.openai_api == "responses":  # the chat API cannot return a picture from a tool
+        image_limits = ImageLimits(
+            max_file_bytes = s.image_max_file_bytes,
+            max_file_pixels = s.image_max_file_pixels,
+            max_side = s.image_max_side,
+            max_patches = s.image_max_patches,
+            patch_size = s.image_patch_size,
+            tokens_per_patch = s.image_tokens_per_patch,
+            max_bytes = s.image_max_bytes,
+        )
+        tools.append(view_image_tool(workspace, FileImageStore(s.sessions_dir), image_limits))
 
     if s.todo_enabled:
         tools.append(todo_tool(TodoLimits(max_items=s.todo_max_items, max_item_chars=s.todo_max_item_chars)))
@@ -406,6 +433,9 @@ def with_model_info(s: Settings, catalog: ModelCatalog) -> Settings:
     update: dict[str, object] = {"max_tokens": min(s.max_tokens, info.max_output_tokens)}
     if "prune_ctx_win_tokens" not in s.model_fields_set:
         update["prune_ctx_win_tokens"] = info.context_window
+    if "image_input" not in s.model_fields_set:
+        update["image_input"] = info.supports_images
+
     prices_set = {"price_input_per_mtok", "price_output_per_mtok"} & s.model_fields_set
     if info.price_input is not None and not prices_set:
         update |= {
@@ -444,6 +474,7 @@ def settings_for_agent(s: Settings, agent: Agent, catalog: ModelCatalog) -> Sett
             "price_input_per_mtok": info.price_input,
             "price_output_per_mtok": info.price_output,
             "price_cache_read_per_mtok": info.price_cache_read,
+            "image_input": info.supports_images,
         }
     return s.model_copy(update=update)
 
@@ -467,10 +498,13 @@ def build_agent_tool(
 
     agents: list[Agent] = [] # list of all agents
     writers: set[str] = set() # set of tools that writes
+    settings: dict[str, Settings] = {}  # by agent: its model decides which tools it can use
+
     sessions: dict[str, partial[Session]] = {}  # by agent: everything that is the same for each of its tasks
     for agent in discover_agents(folders, max_chars=s.agent_max_chars):
         try:  # what is wrong with an agent shows up here, at the start, and not in the middle of a task
             own = settings_for_agent(s, agent, catalog)
+            settings[agent.name] = own
             projector, pruner = build_context_reduction(own)
             sessions[agent.name] = partial(
                 Session,
@@ -487,7 +521,7 @@ def build_agent_tool(
                 limits=build_limits(own),
                 prices=build_prices(own),
             )
-            if any(not tool.read_only for tool in tools_for_agent(s, agent)):
+            if any(not tool.read_only for tool in tools_for_agent(own, agent)):
                 writers.add(agent.name)
         except HarnessError as exc:
             logger.warning("skipped agent %r: %s", agent.name, exc)
@@ -498,7 +532,7 @@ def build_agent_tool(
         return None
 
     def make_session(agent: Agent, session_id: str, max_steps: int) -> Session:
-        tools = guarded(s, tools_for_agent(s, agent), gate, agent=agent.name)
+        tools = guarded(s, tools_for_agent(settings[agent.name], agent), gate, agent=agent.name)
         return sessions[agent.name](session_id, tools=tools, max_steps=max_steps)
 
     runner = AgentRunner(

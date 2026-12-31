@@ -3,7 +3,8 @@ from harness.core import (
     Message,
     Role,
     ToolUseClearing,
-    history_chars,
+    clear_result,
+    history_tokens,
 )
 
 
@@ -51,7 +52,7 @@ class ToolUseClearProjector:
 
         out = list(messages)
         for i in to_clear:
-            out[i] = messages[i].model_copy(update={"content": HARD_CLEAR_PLACEHOLDER})
+            out[i] = clear_result(messages[i])
         return tuple(out)
 
     def _triggered(self,
@@ -61,8 +62,9 @@ class ToolUseClearProjector:
 
         if self._c.trigger_type == "tool_uses":
             return len(results) > self._c.trigger_value
-        used = context_tokens if context_tokens is not None else history_chars(messages) // self._cpt
+        used = context_tokens if context_tokens is not None else history_tokens(messages, self._cpt)
         return used > self._c.trigger_value
 
     def _tokens(self, message: Message) -> int:
-        return max(0, len(message.content) - len(HARD_CLEAR_PLACEHOLDER)) // self._cpt
+        cleared = clear_result(message)
+        return max(0, history_tokens((message,), self._cpt) - history_tokens((cleared,), self._cpt))

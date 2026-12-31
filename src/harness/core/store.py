@@ -5,7 +5,7 @@ from pydantic import Field
 
 from harness.core.events import Event
 from harness.core.limits import SessionUsage
-from harness.core.messages import Message
+from harness.core.messages import ImageType, Message
 from harness.core.model import HarnessModel
 
 
@@ -25,6 +25,18 @@ class ConversationStore(Protocol):
     async def append(self, session_id:str, message:Message)->None:...
     async def load(self, session_id:str)->tuple[Message, ...]:...
     async def replace(self, session_id:str, messages: Sequence[Message])->None:...
+
+
+class ImageStore(Protocol):
+    """Keeps the bytes of pictures outside the history. A saved picture never changes."""
+
+    async def save(self, session_id: str, data: bytes, media_type: ImageType) -> str:
+        """Returns the name for ImagePart.file."""
+        ...
+
+    async def load(self, file: str) -> bytes:
+        """Raises HarnessError when the picture is gone."""
+        ...
 
 class EventSink(Protocol):
     async def emit(self, event:Event)->None:...

@@ -5,6 +5,7 @@ from typing import Final
 
 from pydantic import Field
 
+from harness.context.images import REMOVED_IMAGE
 from harness.core import (
     Compaction,
     CompactionError,
@@ -21,7 +22,7 @@ from harness.core import (
     Role,
     TextChunk,
     Usage,
-    history_chars,
+    history_tokens,
 )
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,7 @@ class SummaryCompactor:
     async def _summarize(self, request: ModelRequest, messages: tuple[Message, ...], size: int) -> tuple[str, Usage]:
         room = self._limits.window_tokens - self._limits.max_tokens
         for attempt in range(1, self._limits.max_attempts + 1):
-            shorter = _shorten_results(messages, excess=(size - room) * self._limits.chars_per_token)
+            shorter = _shorten(messages, excess=size - room, chars_per_token=self._limits.chars_per_token)
             try:
                 return await self._ask(request, shorter)
             except ProviderError as exc:
@@ -143,13 +144,24 @@ class SummaryCompactor:
 
     def _tokens(self, messages: tuple[Message, ...]) -> int:
         # this is estimation for number of tokens
-        return history_chars(messages) // self._limits.chars_per_token
+        return history_tokens(messages, self._limits.chars_per_token)
 
 
 def _latest_request(messages: tuple[Message, ...]) -> int | None:
     """return index of the user's last message."""
     return next((i for i in range(len(messages) - 1, -1, -1) if messages[i].origin is MessageOrigin.HUMAN), None)
 
+
+def _shorten(messages: tuple[Message, ...], *, excess: int, chars_per_token: int) -> tuple[Message, ...]:
+    """Free about ``excess`` tokens for the summary: the pictures first, then the longest tool results."""
+    if excess <= 0:
+        return messages
+    freed = sum(i.tokens for m in messages for i in m.images)
+    messages = tuple(
+        m.model_copy(update={"content": f"{m.content}\n{REMOVED_IMAGE}", "images": ()}) if m.images else m
+        for m in messages
+    )
+    return _shorten_results(messages, excess=(excess - freed) * chars_per_token)
 
 def _shorten_results(messages: tuple[Message, ...], *, excess: int) -> tuple[Message, ...]:
     """Cut the longest tool results first, until about ``excess`` characters are gone."""

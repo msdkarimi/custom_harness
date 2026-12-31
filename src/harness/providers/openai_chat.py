@@ -82,6 +82,12 @@ class OpenAIChatProvider:
                 retryable=False,
             )
 
+        if any(m.images for m in request.messages):
+            raise ProviderError(
+                "Chat Completions cannot return pictures from a tool; set HARNESS_OPENAI_API=responses",
+                kind=K.UNSUPPORTED,
+            retryable = False,)
+
         try:
 
             params = self._params(request)

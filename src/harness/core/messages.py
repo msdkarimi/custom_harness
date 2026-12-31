@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -40,9 +40,17 @@ class ProviderBlocks(HarnessModel):
     provider: str                               # e.g. "anthropic", "openai", ...
     blocks: tuple[dict[str, JsonValue], ...] # these blocks are related to reasoning and thinking
 
+type ImageType = Literal["image/png", "image/jpeg"]
+
+class ImagePart(HarnessModel):
+    """A picture that belongs to a message. The bytes are in an ImageStore; the history holds only this."""
+    file: str = Field(min_length=1)  # the name the ImageStore gave it
+    media_type: ImageType
+    width: int = Field(ge=1)
+    height: int = Field(ge=1)
+    tokens: int = Field(ge=0)  # estimate of what it costs in the model's context
 
 class Message(HarnessModel):
-    """Message message."""
     role: Role
     content: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
@@ -50,6 +58,7 @@ class Message(HarnessModel):
     is_error: bool = False  # only for TOOL messages: the tool call failed
     origin: MessageOrigin | None = None
     provider_blocks: ProviderBlocks | None = None  # this is only meant to be used only by ASSISTANT
+    images: tuple[ImagePart, ...] = ()  # only for TOOL messages: what the tool shows the model
 
 
 
@@ -62,6 +71,7 @@ class Message(HarnessModel):
         role = data.get("role")
         if role in (Role.USER, Role.USER.value):
             return {**data, "origin": data.get("origin") or MessageOrigin.HUMAN}
+
         return {**data, "origin": None}
 
 
@@ -77,4 +87,6 @@ class Message(HarnessModel):
             raise ValueError("only tool messages can have is_error")
         if self.provider_blocks is not None and self.role is not Role.ASSISTANT:
             raise ValueError("only assistant messages can have provider_blocks")
+        if self.images and self.role is not Role.TOOL:
+            raise ValueError("only tool messages can have images")
         return self

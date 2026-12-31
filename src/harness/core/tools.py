@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, JsonValue, ValidationError
 from harness.core.approval import ApprovalRecord
 from harness.core.errors import HarnessError
 from harness.core.limits import SessionUsage
-from harness.core.messages import Message, Role, ToolCall
+from harness.core.messages import ImagePart, Message, Role, ToolCall
 from harness.core.model import HarnessModel
 
 DEFAULT_MAX_OUTPUT_CHARS = 40_000  # about 10k tokens; put this below the imports
@@ -27,6 +27,7 @@ class ToolResult(HarnessModel):
     is_error:bool = False
     approval: ApprovalRecord | None = None  # None: the tool needed no approval
     subagent: SubagentRun | None = None  # only for a call that ran another agent
+    images: tuple[ImagePart, ...] = ()  # pictures the model gets together with the content
 
 class ToolCallContext(HarnessModel):
     """Context of a given tool call.
@@ -175,4 +176,5 @@ def tool_result_message(call: ToolCall, result: ToolResult) -> Message:
         content=result.content,
         tool_call_id=call.id,
         is_error=result.is_error,
+        images=result.images,
     )

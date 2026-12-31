@@ -144,6 +144,19 @@ class Settings(BaseSettings):
     read_file_max_line_chars: int = Field(default=2_000, ge=1)
     read_file_max_chars: int = Field(default=80_000, ge=1)  # about 20k tokens
 
+  # --- pictures: view_image and what the model sees ---
+    image_input: bool = False  # the model can see pictures; if not set, the model list decides (supports_images)
+    image_max_file_bytes: int = Field(default=100_000_000, ge=1)  # of the file in the workspace
+    image_max_file_pixels: int = Field(default=200_000_000, ge=1)  # a scanned A0 sheet at 300 dpi has 139 million
+    image_max_side: int = Field(default=2_048, ge=64)  # pixels of the picture the model gets
+    image_max_patches: int = Field(default=2_500, ge=1)  # what detail "high" allows; about 3k tokens
+    image_patch_size: int = Field(default=32, ge=1)
+    image_tokens_per_patch: float = Field(default=1.2, gt=0)  # only for our estimate of the context size
+    image_max_bytes: int = Field(default=1_500_000, ge=10_000)  # of the picture the model gets
+    image_detail: Literal["auto", "low", "high", "original"] = "high"
+    image_max_in_context: int = Field(default=100, ge=2)  # with more, the oldest are replaced by a note ...
+    image_keep_in_context: int = Field(default=50, ge=1)  # ... until about this many are left
+
     # --- list_dir ---
     list_dir_max_entries: int = Field(default=300, ge=1)
 

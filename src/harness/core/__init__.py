@@ -43,14 +43,24 @@ from harness.core.events import (
     UserMessageAdded,
 )
 from harness.core.limits import LimitViolation, SessionLimit, SessionUsage, Severity
-from harness.core.messages import Message, MessageOrigin, ProviderBlocks, Role, ToolCall
+from harness.core.messages import (
+    ImagePart,
+    ImageType,
+    Message,
+    MessageOrigin,
+    ProviderBlocks,
+    Role,
+    ToolCall,
+)
 from harness.core.model import HarnessModel
 from harness.core.projection import (
     HARD_CLEAR_PLACEHOLDER,
     NO_PRUNING,
     PruningPolicy,
+    clear_result,
     estimate_context_tokens,
     history_chars,
+    history_tokens,
     project_for_request,
     prune_retained,
     turn_ages,
@@ -95,6 +105,7 @@ from harness.core.store import (
     ConversationStore,
     EventLog,
     EventSink,
+    ImageStore,
     SessionMeta,
     SessionMetaStore,
 )
@@ -148,6 +159,9 @@ __all__ = [
     "HistoryCompacted",
     "HistoryPruner",
     "HistoryRewritten",
+    "ImagePart",
+    "ImageStore",
+    "ImageType",
     "InvalidArguments",
     "LimitExceeded",
     "LimitViolation",
@@ -203,9 +217,11 @@ __all__ = [
     "Usage",
     "UsageReported",
     "UserMessageAdded",
+    "clear_result",
     "define_tool",
     "estimate_context_tokens",
     "history_chars",
+    "history_tokens",
     "invalid_arguments_result",
     "invoke_tool",
     "parse_tool_arguments",
