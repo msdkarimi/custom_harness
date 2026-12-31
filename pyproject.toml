@@ -77,6 +77,7 @@ asyncio_default_fixture_loop_scope = "function"
 lint   = "ruff check ."
 format = "ruff format ."
 types  = "mypy src tests"
+types-windows = "mypy --platform win32 src"   # finds code that does not exist on Windows
 layers = "lint-imports"
 test   = "pytest -s -vv"
-check  = ["lint", "types", "layers", "test"]   # a list = run these tasks in order
+check  = ["lint", "types", "types-windows", "layers", "test"]

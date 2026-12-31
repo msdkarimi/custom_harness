@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from typing import Final
 
@@ -39,6 +40,10 @@ class Workspace:
         if "\0" in raw:
             raise WorkspaceError("path contains a null byte")
         requested = self._root / raw  # an absolute `raw` replaces the root; the check below catches it
+
+        if sys.platform == "win32" and any(":" in part for part in requested.parts[1:]):
+              # Windows opens "key.pem::$DATA" as key.pem, but the name would not look like a secret file
+            raise WorkspaceError(f"{raw!r} is not allowed: a file name cannot contain ':'")
 
         asked = requested.relative_to(self._root) if requested.is_relative_to(self._root) else requested
         real = requested.resolve()  # follows symlinks and removes ".."

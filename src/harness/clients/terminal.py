@@ -1,11 +1,14 @@
 import asyncio
 import sys
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Final
 
-if sys.platform != "win32":
-    import termios
+if sys.platform == "win32":
+    import msvcrt
+else:
+     import termios
 
 # Bracketed paste: the terminal marks the start and the end of pasted text, so its line breaks do not send it.
 _PASTE_ON: Final = "\x1b[?2004h"
@@ -25,6 +28,7 @@ class Terminal:
     def __init__(self, read: Callable[[], str] = input) -> None:
         self._read = read
         self._pending: asyncio.Future[str | None] | None = None
+        self._ctrl_c_at = float("-inf")
 
     async def read_line(self) -> str | None:
         """The next chat message, or None at the end of input (Ctrl-D). A message can have several lines."""
@@ -35,22 +39,27 @@ class Terminal:
         _drop_typed_ahead()
         return await self._ask(prompt)
 
+    def note_ctrl_c(self) -> None:
+        """Call it for every Ctrl-C, see _ended_by_ctrl_c."""
+        self._ctrl_c_at = time.monotonic()
+
     @contextmanager
     def pasting(self) -> Iterator[None]:
         """Ask the terminal to mark pasted text while the chat runs, and stop that afterwards."""
         if sys.platform == "win32" or not (sys.stdin.isatty() and sys.stdout.isatty()):
             yield
-            return
-        saved = termios.tcgetattr(sys.stdin)
-        quiet = termios.tcgetattr(sys.stdin)
-        quiet[3] &= ~termios.ECHOCTL  # echo the marks as they are, so the terminal hides them instead of showing ^[[200~
-        termios.tcsetattr(sys.stdin, termios.TCSANOW, quiet)
-        print(_PASTE_ON, end="", flush=True)
-        try:
-            yield
-        finally:
-            print(_PASTE_OFF, end="", flush=True)
-            termios.tcsetattr(sys.stdin, termios.TCSANOW, saved)
+        else:
+            saved = termios.tcgetattr(sys.stdin)
+            quiet = termios.tcgetattr(sys.stdin)
+            quiet[
+                3] &= ~termios.ECHOCTL  # echo the marks as they are, so the terminal hides them instead of showing ^[[200~
+            termios.tcsetattr(sys.stdin, termios.TCSANOW, quiet)
+            print(_PASTE_ON, end="", flush=True)
+            try:
+                yield
+            finally:
+                print(_PASTE_OFF, end="", flush=True)
+                termios.tcsetattr(sys.stdin, termios.TCSANOW, saved)
 
     async def _ask(self, prompt: str) -> str | None:
         print(prompt, end="", flush=True)
@@ -86,13 +95,26 @@ class Terminal:
         return lines
 
     def _read_or_none(self) -> str | None:
-        try:
-            return self._read()
-        except EOFError:
-            return None
+        while True:
+            try:
+                return self._read()
+            except EOFError:
+                if not self._ended_by_ctrl_c():
+                    return None
 
+    def _ended_by_ctrl_c(self) -> bool:
+        """On Windows, Ctrl-C ends an open input() as if the input were over. That must not close the chat."""
+        if sys.platform != "win32":
+            return False
+        time.sleep(0.3)  # the note comes from another thread and can be a little later
+        return time.monotonic() - self._ctrl_c_at < 1.0
 
 def _drop_typed_ahead() -> None:
     """A "y" typed while the model was working must not approve a call the user has not seen."""
-    if sys.platform != "win32" and sys.stdin.isatty():
+    if not sys.stdin.isatty():
+        return
+    if sys.platform == "win32":
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    else:
         termios.tcflush(sys.stdin, termios.TCIFLUSH)

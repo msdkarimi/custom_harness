@@ -2,7 +2,8 @@ import argparse
 import asyncio
 import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -24,20 +25,38 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+@contextmanager
+def _on_ctrl_c(callback: Callable[[], None]) -> Iterator[None]:
+    """Ctrl-C calls ``callback`` in the event loop, instead of stopping the program."""
+    loop = asyncio.get_running_loop()
+    if sys.platform == "win32":  # there, the event loop has no signal handlers of its own
+        before = signal.signal(signal.SIGINT, lambda signum, frame: loop.call_soon_threadsafe(callback))
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGINT, before)
+    else:
+        loop.add_signal_handler(signal.SIGINT, callback)
+        try:
+            yield
+        finally:
+            loop.remove_signal_handler(signal.SIGINT)
+
+
 async def _chat(session: Session, session_id: str, terminal: Terminal) -> None:
     repl = Repl(session, read_line=terminal.read_line, out=sys.stdout)
-    loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGINT, repl.on_interrupt)  # macOS/Linux only
-    try:
+
+    def ctrl_c() -> None:
+        terminal.note_ctrl_c()
+        repl.on_interrupt()
+
+    with _on_ctrl_c(ctrl_c):
         history = await session.history()
         if history:
             print(f"resumed session {session_id} ({len(history)} messages)")
         else:
             print(f"new session {session_id}")
         await repl.run()
-    finally:
-        # default behaviour
-        loop.remove_signal_handler(signal.SIGINT)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

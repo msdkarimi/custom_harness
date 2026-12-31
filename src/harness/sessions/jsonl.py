@@ -1,5 +1,4 @@
 import asyncio
-import fcntl
 import logging
 import shutil
 import stat
@@ -11,10 +10,10 @@ from pydantic import ValidationError
 from harness.core import ConversationStore, HarnessError, Message
 from harness.sessions.files import (
     append_line,
-    get_lock_path,
     replace_file,
     session_file,
 )
+from harness.sessions.locks import file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -111,18 +110,12 @@ class JsonlConversationStore:
         if not path_to_file.exists():
             return ()
 
-        lock_path = get_lock_path(path_to_file)
-
-        with open(lock_path, "ab") as lock_file:
-            fcntl.flock(lock_file, fcntl.LOCK_SH)
+        with file_lock(path_to_file, shared=True):
             try:
                 return self._read_locked(path_to_file)
             except FileNotFoundError as exc:
                 logger.debug("File %s not found. Error: %s", path_to_file, exc)
                 return ()
-
-            finally:
-                fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
     async def load(self, session_id:str)->tuple[Message, ...]:
